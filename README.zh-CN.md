@@ -29,13 +29,13 @@
 **使用 `uv`（无需手动 clone 仓库）：**
 
 ```bash
-uvx --from git+https://github.com/<owner>/tg-atoll-bridge tg-atoll-bridge init
+uvx --from git+https://github.com/tianshanghong/tg-atoll-bridge tg-atoll-bridge init
 ```
 
 **使用 Docker（无需本地装 Python）：**
 
 ```bash
-docker run --rm -it -v "$PWD:/work" -w /work ghcr.io/<owner>/tg-atoll-bridge:latest init --docker
+docker run --rm -it -v "$PWD:/work" -w /work ghcr.io/tianshanghong/tg-atoll-bridge:latest init --docker
 ```
 
 交互式向导会隐藏密钥输入，自动生成 `chmod 600` 的 `.env`（加 `--docker` 时同步生成加固版 `docker-compose.yml`），并在结束时打印后续步骤（`check`、`backfill-web --dry-run --limit 10` 以及 `run` / `docker compose up -d`）。
@@ -47,7 +47,7 @@ docker run --rm -it -v "$PWD:/work" -w /work ghcr.io/<owner>/tg-atoll-bridge:lat
 直接粘贴给 **Claude Code**、**Codex**、**Antigravity** 或 **Cursor**（完整中英文版本见 [`AGENT_PROMPT.md`](./AGENT_PROMPT.md)）：
 
 ```text
-帮我部署并配置 tg-atoll-bridge（https://github.com/<owner>/tg-atoll-bridge），把我的 Telegram 公开频道单向同步到我的 Atoll 实例，并可选开启 Atoll 通知私聊推送与直接回复。先只询问我缺失的信息（Atoll 地址、频道用户名、uv 还是 Docker Compose、是否开启私聊回复、历史回填范围）。绝不打印、回显或提交 Token、.env 或 bridge.db。使用 `tg-atoll-bridge init` 生成 chmod 600 的 .env，先跑 `tg-atoll-bridge check` 验证连通性，历史迁移前先跑 `tg-atoll-bridge backfill-web --dry-run --limit 10` 让我确认，Docker 部署请沿用加固版 docker-compose.example.yml（零开放端口）。
+帮我部署并配置 tg-atoll-bridge（https://github.com/tianshanghong/tg-atoll-bridge），把我的 Telegram 公开频道单向同步到我的 Atoll 实例，并可选开启 Atoll 通知私聊推送与直接回复。先只询问我缺失的信息（Atoll 地址、频道用户名、uv 还是 Docker Compose、是否开启私聊回复、历史回填范围）。绝不打印、回显或提交 Token、.env 或 bridge.db。使用 `tg-atoll-bridge init` 生成 chmod 600 的 .env，先跑 `tg-atoll-bridge check` 验证连通性，历史迁移前先跑 `tg-atoll-bridge backfill-web --dry-run --limit 10` 让我确认，Docker 部署请沿用加固版 docker-compose.example.yml（零开放端口）。
 ```
 
 ---

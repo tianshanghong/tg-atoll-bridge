@@ -15,6 +15,11 @@ dependencies = [
     "beautifulsoup4>=4.12",
 ]
 
+[project.urls]
+Homepage = "https://github.com/tianshanghong/tg-atoll-bridge"
+Repository = "https://github.com/tianshanghong/tg-atoll-bridge"
+Issues = "https://github.com/tianshanghong/tg-atoll-bridge/issues"
+
 [project.scripts]
 tg-atoll-bridge = "tg_atoll_bridge.cli:main"
 

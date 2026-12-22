@@ -29,13 +29,13 @@
 **With `uv` (no clone needed):**
 
 ```bash
-uvx --from git+https://github.com/<owner>/tg-atoll-bridge tg-atoll-bridge init
+uvx --from git+https://github.com/tianshanghong/tg-atoll-bridge tg-atoll-bridge init
 ```
 
 **With Docker (no Python needed):**
 
 ```bash
-docker run --rm -it -v "$PWD:/work" -w /work ghcr.io/<owner>/tg-atoll-bridge:latest init --docker
+docker run --rm -it -v "$PWD:/work" -w /work ghcr.io/tianshanghong/tg-atoll-bridge:latest init --docker
 ```
 
 The interactive wizard hides secret input, saves `.env` with `chmod 600` (plus a hardened `docker-compose.yml` with `--docker`), and prints your exact next commands (`check`, `backfill-web --dry-run --limit 10`, and `run` / `docker compose up -d`).
@@ -47,7 +47,7 @@ The interactive wizard hides secret input, saves `.env` with `chmod 600` (plus a
 Paste this directly into **Claude Code**, **Codex**, **Antigravity**, or **Cursor** (full EN & 中文 prompts in [`AGENT_PROMPT.md`](./AGENT_PROMPT.md)):
 
 ```text
-Set up tg-atoll-bridge (https://github.com/<owner>/tg-atoll-bridge) to bridge my public Telegram channel one-way to my Atoll instance with optional owner DM notifications and replies. Ask me only for missing inputs (Atoll URL, channel username, uv vs Docker Compose, DM preference, backfill scope). Never print, echo, or commit tokens, .env, or bridge.db. Create a chmod 600 .env via `tg-atoll-bridge init`, verify with `tg-atoll-bridge check`, preview with `tg-atoll-bridge backfill-web --dry-run --limit 10` before any full import, and use the hardened docker-compose.example.yml if deploying with Docker.
+Set up tg-atoll-bridge (https://github.com/tianshanghong/tg-atoll-bridge) to bridge my public Telegram channel one-way to my Atoll instance with optional owner DM notifications and replies. Ask me only for missing inputs (Atoll URL, channel username, uv vs Docker Compose, DM preference, backfill scope). Never print, echo, or commit tokens, .env, or bridge.db. Create a chmod 600 .env via `tg-atoll-bridge init`, verify with `tg-atoll-bridge check`, preview with `tg-atoll-bridge backfill-web --dry-run --limit 10` before any full import, and use the hardened docker-compose.example.yml if deploying with Docker.
 ```
 
 ---

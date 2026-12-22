@@ -121,6 +121,7 @@ def test_wizard_docker_mode_sets_data_dir_and_writes_hardened_compose(tmp_path: 
     assert parsed["DATA_DIR"] == "/data"
 
     compose = compose_path.read_text(encoding="utf-8")
+    assert "ghcr.io/tianshanghong/tg-atoll-bridge:latest" in compose
     assert "cap_drop:" in compose and "ALL" in compose
     assert "read_only: true" in compose
     assert "tmpfs:" in compose and "/tmp" in compose

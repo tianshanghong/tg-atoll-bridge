@@ -1,7 +1,7 @@
 services:
   tg-atoll-bridge:
-    # Pin by digest in production: ghcr.io/<owner>/tg-atoll-bridge@sha256:...
-    image: ghcr.io/<owner>/tg-atoll-bridge:latest
+    # Pin by digest in production: ghcr.io/tianshanghong/tg-atoll-bridge@sha256:...
+    image: ghcr.io/tianshanghong/tg-atoll-bridge:latest
     container_name: tg-atoll-bridge
     restart: unless-stopped
     cap_drop:

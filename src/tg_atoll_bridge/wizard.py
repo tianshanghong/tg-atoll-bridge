@@ -11,8 +11,8 @@ OutputFn = Callable[[str], None]
 
 HARDENED_COMPOSE_TEMPLATE = """services:
   tg-atoll-bridge:
-    # Pin by digest in production: ghcr.io/<owner>/tg-atoll-bridge@sha256:...
-    image: ghcr.io/<owner>/tg-atoll-bridge:latest
+    # Pin by digest in production: ghcr.io/tianshanghong/tg-atoll-bridge@sha256:...
+    image: ghcr.io/tianshanghong/tg-atoll-bridge:latest
     container_name: tg-atoll-bridge
     restart: unless-stopped
     cap_drop:
@@ -208,7 +208,7 @@ def run_init_wizard(
         compose_text = HARDENED_COMPOSE_TEMPLATE.format(env_filename=output_path.name)
         target_compose.parent.mkdir(parents=True, exist_ok=True)
         target_compose.write_text(compose_text, encoding="utf-8")
-        output_fn(f"Wrote hardened {target_compose} (replace <owner> with your GitHub handle or image digest).")
+        output_fn(f"Wrote hardened {target_compose} (pin image by @sha256 digest in production).")
 
     env_flag = "" if output_path == Path(".env") else f" --env-file {output_path}"
     output_fn("\nNext steps:")

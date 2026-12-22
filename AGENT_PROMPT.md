@@ -7,7 +7,7 @@ Copy either prompt below and paste it into **Claude Code**, **Codex**, **Antigra
 ## English Prompt
 
 ```text
-Set up tg-atoll-bridge (https://github.com/<owner>/tg-atoll-bridge) for me to bridge my public Telegram channel one-way to my Atoll instance, with optional Atoll notification DMs and direct reply support.
+Set up tg-atoll-bridge (https://github.com/tianshanghong/tg-atoll-bridge) for me to bridge my public Telegram channel one-way to my Atoll instance, with optional Atoll notification DMs and direct reply support.
 
 Follow these rules strictly:
 1. Ask me only for missing info before acting:
@@ -32,7 +32,7 @@ Follow these rules strictly:
 ## 简体中文 Prompt
 
 ```text
-帮我部署并配置 tg-atoll-bridge（https://github.com/<owner>/tg-atoll-bridge），把我的 Telegram 公开频道单向同步到我的 Atoll 实例，并可选开启 Atoll 通知私聊推送与直接回复。
+帮我部署并配置 tg-atoll-bridge（https://github.com/tianshanghong/tg-atoll-bridge），把我的 Telegram 公开频道单向同步到我的 Atoll 实例，并可选开启 Atoll 通知私聊推送与直接回复。
 
 请严格按以下要求执行：
 1. 先只询问我缺失的信息：
