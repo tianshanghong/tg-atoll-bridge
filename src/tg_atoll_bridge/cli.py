@@ -18,6 +18,7 @@ from tg_atoll_bridge.models import CanonicalPost
 from tg_atoll_bridge.store import Store
 from tg_atoll_bridge.sync import SyncEngine
 from tg_atoll_bridge.telegram import TelegramClient
+from tg_atoll_bridge.wizard import run_init_wizard
 
 
 def _setup_logging(level: str) -> None:
@@ -205,14 +206,25 @@ def build_parser() -> argparse.ArgumentParser:
     be.add_argument("export_json", help="Path to Telegram Desktop result.json")
     _add_env_file_arg(be)
     _add_backfill_args(be)
+
+    init_p = sub.add_parser("init", help="Interactive wizard to create .env (and optional docker-compose.yml)")
+    init_p.add_argument("--output", default=".env", help="Destination .env path (default: .env)")
+    init_p.add_argument("--docker", action="store_true", help="Also generate a hardened docker-compose.yml and set DATA_DIR=/data")
+    init_p.add_argument("--force", action="store_true", help="Overwrite an existing .env file without prompting")
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    env_file = Path(args.env_file)
     cmd = args.command
+    if cmd == "init":
+        return run_init_wizard(
+            output_path=Path(args.output),
+            docker_mode=bool(args.docker),
+            force=bool(args.force),
+        )
+    env_file = Path(args.env_file)
     if cmd == "status":
         return _cmd_status(env_file)
     if cmd == "check":

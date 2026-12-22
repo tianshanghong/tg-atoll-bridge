@@ -1,124 +1,144 @@
-# tg-atoll-bridge
+<p align="center">
+  <img src="./assets/hero.svg" alt="tg-atoll-bridge: Write in Telegram. Own your social graph on Atoll." width="100%">
+</p>
 
-A lightweight, single-writer bridge from a **Telegram public channel** to an **Atoll** instance, with idempotent history backfill, smart media transcoding, and optional **Atoll notification → owner DM** delivery with direct reply support.
+<p align="center">
+  <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
+</p>
 
-```mermaid
-flowchart LR
-    TG["Telegram Channel"] -->|"Bot API long polling"| B["tg-atoll-bridge"]
-    WEB["t.me/s/channel or result.json"] -->|"Idempotent backfill"| B
-    B -->|"SQLite mapping"| DB[("bridge.db")]
-    B -->|"POST /api/upload & /api/post_*"| A["Atoll Instance"]
-    A -->|"POST /api/notifications_list"| B
-    B -->|"DM to owner only"| DM["Owner Telegram DM"]
-    DM -->|"Reply to notification"| B
+<p align="center">
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/python-3.12%2B-3776ab.svg" alt="Python 3.12+">
+  <img src="https://img.shields.io/badge/docker-amd64%20%7C%20arm64-2496ed.svg" alt="Docker multi-arch">
+  <img src="https://img.shields.io/badge/ports-zero%20inbound-34d399.svg" alt="Zero inbound ports">
+  <img src="https://img.shields.io/badge/tests-46%20passing-22c55e.svg" alt="Tests passing">
+</p>
+
+**Keep posting fast in Telegram. Own your audience, federation, and AI curation on Atoll.**
+
+`tg-atoll-bridge` is a lightweight, single-writer bridge that mirrors your public Telegram channel to your **Atoll** instance — with idempotent history backfill, automatic WebP/MP3 media conversion, zero open ports, and private **Atoll → Telegram DM** replies.
+
+> **Why not two-way sync?** A Telegram channel is a `1 → N` broadcast stream; Atoll is an `M ↔ N` federated social network. Two-way sync dumps out-of-context replies into your channel. This bridge keeps your channel clean and routes all social interactions privately through your Bot DM.
+
+---
+
+## Get Started in 60 Seconds
+
+### For Humans — One-Line Setup
+
+**With `uv` (no clone needed):**
+
+```bash
+uvx --from git+https://github.com/<owner>/tg-atoll-bridge tg-atoll-bridge init
 ```
 
-## Features
+**With Docker (no Python needed):**
 
-- **Single-writer architecture** — Keep posting in Telegram; broadcasts flow one-way to Atoll without creating noisy bidirectional loops.
-- **Zero inbound ports** — Uses Bot API long polling, so it runs safely inside a private Docker egress network with no reverse proxy or open port.
-- **Idempotent backfill (2 sources)** — Migrate existing channel history cleanly with either:
-  - `backfill-web` (scrapes public `https://t.me/s/<channel>` pages, no Telegram Desktop required), or
-  - `backfill-export` (reads Telegram Desktop `result.json` with full original media).
-- **Crash-safe deduplication** — Stores every `tg_msg_id -> atoll_url` mapping (including all messages in an album) in SQLite, and optionally reconciles against Atoll `post_list` before backfilling.
-- **Album aggregation & reply threading** — Groups `media_group_id` messages with a configurable debounce window and maps Telegram self-replies to Atoll `rel: "reply"` references (falling back to your public mirror or `t.me` link when older parents are missing).
-- **Exact UTF-16 entity conversion** — Converts Telegram `entities` / `caption_entities` to Markdown using UTF-16 code-unit offsets so CJK text and emojis never shift formatting.
-- **Link cards & opt-out tags** — Adds the first external URL as an Atoll `quote` reference for link preview cards; skips posts containing configurable hashtags (default `#nosync,#tgonly`).
-- **Owner DM notifications & replies** — Polls Atoll notifications (replies, quotes, mentions, reactions, follows, group invites), seeds existing events on first boot (no spam), DMs only `OWNER_TELEGRAM_USER_ID`, and lets you reply directly to any replyable notification DM to post an Atoll reply.
+```bash
+docker run --rm -it -v "$PWD:/work" -w /work ghcr.io/<owner>/tg-atoll-bridge:latest init --docker
+```
+
+The interactive wizard hides secret input, saves `.env` with `chmod 600` (plus a hardened `docker-compose.yml` with `--docker`), and prints your exact next commands (`check`, `backfill-web --dry-run --limit 10`, and `run` / `docker compose up -d`).
+
+> Before starting, grab two values: a bot token from `@BotFather` (add the bot as a read-only admin of your channel) and a dedicated API token from your Atoll settings.
+
+### For AI Agents — Paste One Prompt
+
+Paste this directly into **Claude Code**, **Codex**, **Antigravity**, or **Cursor** (full EN & 中文 prompts in [`AGENT_PROMPT.md`](./AGENT_PROMPT.md)):
+
+```text
+Set up tg-atoll-bridge (https://github.com/<owner>/tg-atoll-bridge) to bridge my public Telegram channel one-way to my Atoll instance with optional owner DM notifications and replies. Ask me only for missing inputs (Atoll URL, channel username, uv vs Docker Compose, DM preference, backfill scope). Never print, echo, or commit tokens, .env, or bridge.db. Create a chmod 600 .env via `tg-atoll-bridge init`, verify with `tg-atoll-bridge check`, preview with `tg-atoll-bridge backfill-web --dry-run --limit 10` before any full import, and use the hardened docker-compose.example.yml if deploying with Docker.
+```
+
+---
+
+## The Signature Workflow: Private DM Reply Loop
+
+<p align="center">
+  <img src="./assets/dm-loop.svg" alt="Owner Telegram DM reply loop posting cleanly back to an Atoll thread" width="100%">
+</p>
+
+- **Zero channel pollution** — Replies, quotes, mentions, reactions, follows, and group invites go strictly to `OWNER_TELEGRAM_USER_ID`'s private DM.
+- **Reply without leaving Telegram** — Swipe/reply to any replyable notification DM (text or photo) to post directly back to that Atoll thread via `rel: "reply"`.
+- **Silent on first boot** — Seeds existing Atoll notifications on startup so you never get flooded.
+- **Hard allowlist** — Private messages from any Telegram user other than the owner are silently dropped.
+
+---
+
+## Key Features
+
+- **Idempotent backfill (2 sources)** — Migrate existing posts with `backfill-web` (scrapes public `https://t.me/s/<channel>`, no Telegram Desktop needed) or `backfill-export` (loads Telegram Desktop `result.json` with full original media). Re-run safely anytime.
+- **Crash-safe & edit-safe** — SQLite `WAL` tracks every `tg_msg_id → atoll_url` mapping (including multi-photo album siblings). Holds Telegram polling offsets on transient 5xx outages and unflushed albums; preserves album photos and skips redundant re-uploads on caption-only edits using stable `file_unique_id`.
+- **Pixel-accurate formatting** — Converts Telegram `entities` / `caption_entities` using UTF-16 code-unit offsets so CJK text and multi-byte emojis never shift bold, italic, links, blockquotes, or code fences.
+- **Link cards & opt-out tags** — Promotes the first external URL to an Atoll `quote` card while skipping your own domains; skip syncing any post tagged `#nosync` or `#tgonly` (configurable).
+- **Zero inbound ports** — Pure outbound Bot API long polling; drops straight into an isolated egress-only Docker network.
 
 ## Media & Format Handling
 
-Atoll validates uploads via content sniffing (`image/jpeg`, `image/png`, `image/gif`, `image/webp`, `video/mp4`, `video/webm`, `audio/mpeg`, `audio/wave`, `audio/ogg`).
+Atoll validates uploads via content sniffing (`jpeg`, `png`, `gif`, `webp`, `mp4`, `webm`, `mp3`, `wav`, `audio/ogg`).
 
-| Telegram media | Handling |
+| Telegram media | What `tg-atoll-bridge` does |
 | --- | --- |
-| **Photo / image doc** | EXIF-transposed, resized to `<= MAX_IMAGE_DIM` (default `1600px`), encoded as WebP (`q=82`). Animated GIFs are kept as GIF when within size limit. |
-| **Voice (`.oga`) & non-MP3 audio** | Always transcoded via `ffmpeg` to MP3 (`audio/mpeg`, 96 kbps). Go's `http.DetectContentType` sniffs Ogg headers as `application/ogg`, which Atoll rejects — transcoding to MP3 avoids this cleanly. |
-| **Video / Animation / Video Note** | Uploaded directly if MP4/WebM and `<= MAX_VIDEO_MB` (default `5 MB`). Larger or unavailable files upload the thumbnail (as WebP, if available) plus a fallback link to the original post. |
-| **Stickers** | Animated `.tgs` (Lottie) stickers are always skipped. Static `.webp`/`.webm` stickers are skipped unless `SYNC_STICKERS=true`. |
-| **Non-media documents** (PDF, ZIP, etc.) | Not uploaded to Atoll; converted to a text note with the filename and fallback link. |
+| **Photo / image document** | EXIF-transposed, resized to `<= MAX_IMAGE_DIM` (`1600px`), encoded as WebP (`q=82`). Animated GIFs stay GIF when within size limit. |
+| **Voice (`.oga`) & non-MP3 audio** | Transcoded via `ffmpeg` to MP3 (`audio/mpeg`, 96 kbps). Avoids Atoll rejecting Ogg headers sniffed as `application/ogg` by Go's `http.DetectContentType`. |
+| **Video / Animation / Video Note** | Uploaded directly if MP4/WebM and `<= MAX_VIDEO_MB` (`5 MB`). Larger/unavailable files upload a WebP thumbnail plus a fallback link to your mirror or `t.me`. |
+| **Stickers** | Animated `.tgs` stickers are skipped (emoji kept if standalone). Static `.webp`/`.webm` skipped unless `SYNC_STICKERS=true`. |
+| **Non-media documents** (PDF, ZIP, …) | Never downloaded or uploaded; recorded as a clean filename note + fallback link. |
 
-## Quickstart
+---
 
-### 1. Create a Bot & Atoll Token
-
-1. Message `@BotFather` in Telegram (Web, mobile, or Desktop) to create a bot and copy `TELEGRAM_BOT_TOKEN`.
-2. Add the bot as an **administrator** of your public channel (read-only is sufficient; disable posting/editing rights if desired).
-3. In your Atoll instance settings, create a dedicated API token (`ATOLL_TOKEN`).
-4. *(Optional, for DM notifications & replies)* Find your numeric Telegram user ID (`OWNER_TELEGRAM_USER_ID`) and send `/start` once to your bot so it is allowed to DM you.
-
-### 2. Configure Environment
+## Backfill Existing History
 
 ```bash
-cp .env.example .env
-# Edit .env with your ATOLL_BASE_URL, ATOLL_TOKEN, TELEGRAM_BOT_TOKEN, TELEGRAM_CHANNEL_USERNAME
-```
+# 1. Verify connectivity, ffmpeg, and SQLite
+tg-atoll-bridge check
 
-### 3. Verify Connectivity
+# 2. Preview 10 posts without writing anything
+tg-atoll-bridge backfill-web --dry-run --limit 10
 
-```bash
-uv sync
-uv run tg-atoll-bridge check
-```
+# 3. Trial 5 posts, then run the full idempotent migration
+tg-atoll-bridge backfill-web --limit 5
+tg-atoll-bridge backfill-web
 
-### 4. Backfill History (Idempotent)
-
-Preview without writing anything:
-
-```bash
-uv run tg-atoll-bridge backfill-web --dry-run --limit 10
-```
-
-Run a small sample first, then the full history:
-
-```bash
-uv run tg-atoll-bridge backfill-web --limit 5
-uv run tg-atoll-bridge backfill-web
-```
-
-If you later export Telegram Desktop `result.json` (which includes full-resolution media and files truncated on `t.me/s/`), upgrade existing records in place:
-
-```bash
-uv run tg-atoll-bridge backfill-export ./export/result.json --update-existing
-```
-
-### 5. Run Live with Docker
-
-```bash
-cp docker-compose.example.yml docker-compose.yml
-# Point image to your built image or ghcr.io/<owner>/tg-atoll-bridge@sha256:<digest>
-docker compose up -d
+# 4. Optional: later upgrade media in place from Telegram Desktop result.json
+tg-atoll-bridge backfill-export ./export/result.json --update-existing
 ```
 
 ## CLI Reference
 
-All commands automatically load `.env` from the current directory (without overriding existing environment variables); pass `--env-file <path>` to use another file.
+All commands automatically load `.env` from the current directory (without overriding existing environment variables); pass `--env-file <path>` to pick another file.
 
 | Command | Description |
 | --- | --- |
+| `tg-atoll-bridge init [--docker] [--force]` | Interactive wizard that writes a private `0600` `.env` (and hardened `docker-compose.yml` with `--docker`). |
 | `tg-atoll-bridge check` | Verify config, Atoll API, Telegram Bot API, `ffmpeg`, and SQLite access. |
-| `tg-atoll-bridge run` | Start live channel sync and optional Atoll notification polling daemon. |
-| `tg-atoll-bridge backfill-web [options]` | Backfill from public `https://t.me/s/<channel>`. Options: `--dry-run`, `--estimate-media`, `--limit N`, `--min-id N`, `--max-id N`, `--delay SEC`, `--no-reconcile`, `--update-existing`. |
-| `tg-atoll-bridge backfill-export <result.json> [options]` | Backfill from a Telegram Desktop `result.json` export with the same options. |
-| `tg-atoll-bridge reconcile` | Fetch `post_list` from Atoll and report reconciliation coverage. |
+| `tg-atoll-bridge run` | Run the live channel sync daemon and optional Atoll notification poller. |
+| `tg-atoll-bridge backfill-web [options]` | Idempotently backfill from public `https://t.me/s/<channel>`. Options: `--dry-run`, `--estimate-media`, `--limit N`, `--min-id N`, `--max-id N`, `--delay SEC`, `--no-reconcile`, `--update-existing`. |
+| `tg-atoll-bridge backfill-export <result.json> [options]` | Idempotently backfill from a Telegram Desktop `result.json` export with the same options. |
+| `tg-atoll-bridge reconcile` | Fetch Atoll `post_list` and report reconciliation coverage. |
 | `tg-atoll-bridge status` | Show local SQLite sync counts and polling cursors. |
 
 ## Architecture
 
-- `ports.py` — `Protocol` interfaces (`AtollGateway`, `TelegramGateway`, `StateRepository`, `MediaLoader`) for clean dependency inversion and fast in-memory testing.
-- `sync.py` — Idempotent sync engine with `DefaultMediaLoader`, edit media preservation (multi-message albums and caption-only edits using stable `file_unique_id`), and deterministic fallback reconciliation.
-- `album_buffer.py` — Sliding debounce buffer for Telegram `media_group_id` albums with pending update-ID watermark tracking.
-- `notifications.py` — Atoll notification polling, first-boot seeding, reaction re-notification, and reply target registration.
-- `dm_router.py` — Strict owner-only Telegram DM command and reply handler.
-- `daemon.py` — Thin runtime orchestrator with crash-safe offset watermarks (holds offset on transient 5xx failures and unflushed albums; advances past permanent 4xx errors).
-- `media.py` — Per-kind download policy (`should_download_media`), EXIF-safe WebP compression, and mandatory `ffmpeg` OGG→MP3 voice transcoding.
+Designed with strict dependency inversion (`ports.py`) and clean single-responsibility modules — see [`AGENTS.md`](./AGENTS.md) for invariants and contributor guidance.
+
+| Module | Responsibility |
+| --- | --- |
+| `ports.py` | `Protocol` boundaries (`AtollGateway`, `TelegramGateway`, `StateRepository`, `MediaLoader`). |
+| `sync.py` | Idempotent `SyncEngine`, `DefaultMediaLoader`, edit media preservation, fallback reconciliation. |
+| `album_buffer.py` | Sliding debounce buffer for `media_group_id` albums with pending update-ID tracking. |
+| `notifications.py` | Atoll notification polling, first-boot seeding, chronological `(created_at, id)` delivery, reaction re-notify. |
+| `dm_router.py` | Strict owner-only `/status`, `/help`, and DM reply routing to Atoll. |
+| `daemon.py` | Thin orchestrator enforcing crash-safe offset watermarks (holds on 5xx/unflushed albums; advances on 4xx). |
+| `media.py` | Per-kind `should_download_media` policy, EXIF-safe WebP compression, `ffmpeg` OGG→MP3 transcoding. |
+| `wizard.py` | Secret-hiding interactive setup wizard generating `chmod 600` `.env` and hardened Compose config. |
 
 ## Security Notes
 
-- **Dedicated revocable token** — Create a separate Atoll API token for the bridge. Note that Atoll currently treats bearer tokens identically to owner sessions.
-- **Strict owner DM check** — Private messages and replies from any Telegram user other than `OWNER_TELEGRAM_USER_ID` are silently ignored.
-- **Container hardening** — The image runs as non-root UID `10001`; `docker-compose.example.yml` enables `cap_drop: [ALL]`, `read_only: true`, `no-new-privileges`, and an egress-only network with no published ports.
-- **Do not commit `.env` or `bridge.db`** — Both are excluded in `.gitignore`.
+- **Dedicated revocable token** — Create a separate Atoll API token for the bridge (Atoll treats bearer tokens identically to owner sessions).
+- **Strict owner DM check** — Messages from anyone other than `OWNER_TELEGRAM_USER_ID` are silently ignored.
+- **Hardened container** — Runs as non-root UID `10001` with `cap_drop: [ALL]`, `read_only: true`, `tmpfs: [/tmp]`, `no-new-privileges:true`, egress-only networking, and zero published ports. Pin images by `@sha256` digest in production.
+- **Private local state** — `.env`, `*.db`, and `result.json` are excluded in `.gitignore`.
 
 ## Development
 
@@ -130,4 +150,4 @@ uv run pytest -v
 
 ## License
 
-MIT — see [LICENSE](LICENSE).
+MIT — see [LICENSE](./LICENSE).
