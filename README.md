@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/python-3.12%2B-3776ab.svg" alt="Python 3.12+">
   <img src="https://img.shields.io/badge/docker-amd64%20%7C%20arm64-2496ed.svg" alt="Docker multi-arch">
   <img src="https://img.shields.io/badge/ports-zero%20inbound-34d399.svg" alt="Zero inbound ports">
-  <img src="https://img.shields.io/badge/tests-46%20passing-22c55e.svg" alt="Tests passing">
+  <img src="https://img.shields.io/badge/tests-59%20passing-22c55e.svg" alt="Tests passing">
 </p>
 
 **Keep posting fast in Telegram. Own your audience, federation, and AI curation on Atoll.**

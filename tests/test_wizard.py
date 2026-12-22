@@ -1,9 +1,12 @@
+import io
 import stat
 from pathlib import Path
 
+import pytest
+
 from tg_atoll_bridge.cli import build_parser
 from tg_atoll_bridge.config import load_dotenv_file
-from tg_atoll_bridge.wizard import run_init_wizard
+from tg_atoll_bridge.wizard import _default_secret_input, run_init_wizard
 
 
 def _feed(answers: list[str]):
@@ -140,3 +143,20 @@ def test_cli_parser_init_subcommand() -> None:
     assert args.docker is True
     assert args.force is True
     assert args.output == "/tmp/x.env"
+
+
+def test_default_secret_input_reads_non_tty_stdin_without_echoing(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    fake_stdin = io.StringIO("super-secret-value\n")
+    monkeypatch.setattr("sys.stdin", fake_stdin)
+
+    val = _default_secret_input("Token: ")
+    assert val == "super-secret-value"
+    captured = capsys.readouterr()
+    assert "super-secret-value" not in captured.out
+    assert "super-secret-value" not in captured.err
+    assert "Token: " in captured.err
+
+    with pytest.raises(EOFError):
+        _default_secret_input("Token: ")

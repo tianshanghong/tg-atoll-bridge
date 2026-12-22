@@ -56,6 +56,12 @@ class BridgeDaemon:
             sync_engine=sync_engine,
         )
         self._stop_event = asyncio.Event()
+        # Updates already accepted (synced or buffered in an album) whose update_id has not
+        # yet been committed to the persisted watermark. Telegram keeps redelivering them
+        # while the polling offset stays behind, so we must not re-process/re-buffer them.
+        self._handled_update_ids: set[int] = set()
+        # Update IDs that still block the persisted watermark (buffered/failed albums).
+        self._unsafe_update_ids: set[int] = set()
 
     def request_stop(self) -> None:
         self._stop_event.set()
@@ -68,13 +74,23 @@ class BridgeDaemon:
         return username == self.config.telegram_channel_username.lower()
 
     def _advance_watermark(self, update_id: int) -> None:
-        pending_min = self._albums.min_pending_update_id()
-        if pending_min is not None and update_id >= pending_min:
+        if any(uid <= update_id for uid in self._unsafe_update_ids):
             return
         raw_last = self.store.get_state("last_update_id")
         current = int(raw_last) if raw_last is not None else None
+        new_value = current
         if current is None or update_id > current:
             self.store.set_state("last_update_id", str(update_id))
+            new_value = update_id
+        if new_value is not None:
+            self._handled_update_ids = {
+                uid for uid in self._handled_update_ids if uid > new_value
+            }
+
+    def _clear_album_updates(self, update_ids: list[int]) -> None:
+        self._unsafe_update_ids.difference_update(update_ids)
+        # Keep handled IDs until the watermark actually passes them; otherwise a later
+        # unacknowledged redelivery would re-buffer the already-synced album.
 
     async def _on_album_flushed(self, merged: CanonicalPost, update_ids: list[int]) -> None:
         try:
@@ -86,6 +102,7 @@ class BridgeDaemon:
                 res.status,
                 res.atoll_url or "",
             )
+            self._clear_album_updates(update_ids)
             self._advance_watermark(max(update_ids))
         except Exception as exc:
             if _is_permanent_atoll_error(exc):
@@ -95,8 +112,11 @@ class BridgeDaemon:
                     merged.msg_ids,
                     exc,
                 )
+                self._clear_album_updates(update_ids)
                 self._advance_watermark(max(update_ids))
             else:
+                # Keep the update IDs unsafe and allow Telegram redelivery to retry them.
+                self._handled_update_ids.difference_update(update_ids)
                 log.exception(
                     "Transient error syncing album %s (%s); holding watermark",
                     merged.media_group_id,
@@ -113,6 +133,7 @@ class BridgeDaemon:
         post = parse_telegram_message(msg, self.config, source="live")
         if post.media_group_id:
             self._albums.add(post, update_id=update_id)
+            self._unsafe_update_ids.add(update_id)
             return False
 
         res = await self.sync_engine.sync_post(post)
@@ -133,13 +154,17 @@ class BridgeDaemon:
     async def process_update(self, update: dict[str, Any]) -> bool:
         """Process one Telegram update. Returns False on transient failure so polling retries."""
         update_id = int(update["update_id"])
+        if update_id in self._handled_update_ids:
+            # Already processed/buffered before the watermark could advance; redelivery is safe.
+            self._advance_watermark(update_id)
+            return True
         advance = True
         succeeded = True
         try:
             if isinstance(update.get("channel_post"), dict):
                 advance = await self._handle_channel_post(update["channel_post"], update_id)
             elif isinstance(update.get("edited_channel_post"), dict):
-                advance = await self._handle_edited_channel_post(update["edited_channel_post"])
+                await self._handle_edited_channel_post(update["edited_channel_post"])
             elif isinstance(update.get("message"), dict):
                 msg = update["message"]
                 if (msg.get("chat") or {}).get("type") == "private":
@@ -153,8 +178,10 @@ class BridgeDaemon:
                 advance = False
                 succeeded = False
 
-        if advance:
-            self._advance_watermark(update_id)
+        if succeeded:
+            self._handled_update_ids.add(update_id)
+            if advance:
+                self._advance_watermark(update_id)
         return succeeded
 
     async def poll_notifications_once(self) -> int:
@@ -170,11 +197,18 @@ class BridgeDaemon:
                     timeout=25,
                     allowed_updates=["channel_post", "edited_channel_post", "message"],
                 )
+                progressed = False
                 for upd in updates:
+                    if int(upd["update_id"]) not in self._handled_update_ids:
+                        progressed = True
                     ok = await self.process_update(upd)
                     if not ok:
                         await asyncio.sleep(3.0)
                         break
+                if updates and not progressed:
+                    # Telegram redelivers unacknowledged updates (e.g. while an album is
+                    # pending and the watermark is held); avoid a tight polling spin.
+                    await asyncio.sleep(0.2)
             except asyncio.CancelledError:
                 raise
             except Exception as exc:

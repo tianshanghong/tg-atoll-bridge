@@ -2,9 +2,22 @@ from __future__ import annotations
 
 import getpass
 import os
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from urllib.parse import urlparse
+
+
+def _default_secret_input(prompt: str) -> str:
+    """Use getpass on a TTY, and fall back to stdin when piped (avoiding /dev/tty hangs)."""
+    if sys.stdin.isatty():
+        return getpass.getpass(prompt)
+    sys.stderr.write(prompt)
+    sys.stderr.flush()
+    line = sys.stdin.readline()
+    if line == "":
+        raise EOFError
+    return line.rstrip("\r\n")
 
 InputFn = Callable[[str], str]
 OutputFn = Callable[[str], None]
@@ -137,7 +150,7 @@ def run_init_wizard(
     docker_mode: bool = False,
     force: bool = False,
     input_fn: InputFn = input,
-    secret_fn: InputFn = getpass.getpass,
+    secret_fn: InputFn = _default_secret_input,
     output_fn: OutputFn = print,
 ) -> int:
     """Interactively create a private .env file (and optional hardened docker-compose.yml)."""

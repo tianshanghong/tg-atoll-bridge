@@ -289,6 +289,105 @@ async def test_daemon_offset_watermark_protects_transient_5xx_and_advances_4xx(
 
 
 @respx.mock
+async def test_daemon_redelivered_album_update_is_not_rebuffered(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    cfg = Config(**{**cfg.__dict__, "album_debounce_seconds": 0.15})
+    creates: list[dict] = []
+
+    def _create(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        creates.append(body)
+        return httpx.Response(200, json={"url": f"https://atoll.example.com/p/{len(creates)}"})
+
+    respx.post("https://atoll.example.com/api/post_create").mock(side_effect=_create)
+
+    with Store(cfg.db_path) as store:
+        async with (
+            AtollClient(cfg.atoll_base_url, cfg.atoll_token) as atoll,
+            TelegramClient("123:abc") as tg,
+        ):
+            engine = SyncEngine(cfg, store, atoll, telegram=tg)
+            daemon = BridgeDaemon(cfg, store, atoll, tg, engine)
+
+            first = {
+                "update_id": 60,
+                "channel_post": {
+                    "message_id": 600,
+                    "date": 1700000000,
+                    "media_group_id": "g-redeliver",
+                    "chat": {"id": -100555, "username": "my_channel", "type": "channel"},
+                    "text": "Album once",
+                },
+            }
+            second = {
+                "update_id": 61,
+                "channel_post": {
+                    "message_id": 601,
+                    "date": 1700000000,
+                    "media_group_id": "g-redeliver",
+                    "chat": {"id": -100555, "username": "my_channel", "type": "channel"},
+                    "text": "",
+                },
+            }
+            await daemon.process_update(first)
+            # Telegram redelivers the unacknowledged update while the watermark is held.
+            await daemon.process_update(first)
+            await daemon.process_update(second)
+            assert store.get_state("last_update_id") is None
+            await asyncio.sleep(0.35)
+            assert len(creates) == 1
+            assert creates[0]["content"] == "Album once"
+            assert store.get_state("last_update_id") == "61"
+
+
+@respx.mock
+async def test_daemon_transient_album_failure_allows_redelivery_retry(tmp_path: Path) -> None:
+    cfg = Config(**{**_cfg(tmp_path).__dict__, "album_debounce_seconds": 0.05})
+    attempts = 0
+    creates: list[dict] = []
+
+    def _create(req: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            return httpx.Response(503, text="Atoll down")  # transient
+        body = json.loads(req.content)
+        creates.append(body)
+        return httpx.Response(200, json={"url": "https://atoll.example.com/p/retry"})
+
+    respx.post("https://atoll.example.com/api/post_create").mock(side_effect=_create)
+
+    with Store(cfg.db_path) as store:
+        async with (
+            AtollClient(cfg.atoll_base_url, cfg.atoll_token, max_retries=1) as atoll,
+            TelegramClient("123:abc") as tg,
+        ):
+            engine = SyncEngine(cfg, store, atoll, telegram=tg)
+            daemon = BridgeDaemon(cfg, store, atoll, tg, engine)
+            update = {
+                "update_id": 70,
+                "channel_post": {
+                    "message_id": 700,
+                    "date": 1700000000,
+                    "media_group_id": "g-fail",
+                    "chat": {"id": -100555, "username": "my_channel", "type": "channel"},
+                    "text": "Good after retry",
+                },
+            }
+            await daemon.process_update(update)
+            await asyncio.sleep(0.15)
+            # Transient failure holds the persisted watermark.
+            assert store.get_state("last_update_id") is None
+            assert attempts == 1
+            # Telegram redelivers the same unacknowledged update; retry succeeds.
+            await daemon.process_update(update)
+            await asyncio.sleep(0.15)
+            assert len(creates) == 1
+            assert creates[0]["content"] == "Good after retry"
+            assert store.get_state("last_update_id") == "70"
+
+
+@respx.mock
 async def test_daemon_holds_offset_watermark_until_album_flushes(tmp_path: Path) -> None:
     cfg = _cfg(tmp_path)
     respx.post("https://atoll.example.com/api/post_create").mock(
