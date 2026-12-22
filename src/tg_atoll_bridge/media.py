@@ -16,6 +16,32 @@ log = logging.getLogger(__name__)
 
 _IMAGE_MIME_PREFIXES = ("image/",)
 _IMAGE_EXTENSIONS = {".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".heic", ".heif", ".avif"}
+BOT_API_MAX_FILE_BYTES = 20 * 1024 * 1024
+
+
+def should_download_media(item: CanonicalMedia, config: Config) -> bool:
+    """Return whether a Telegram media item should be fetched before processing."""
+    kind = item.kind
+    size = item.file_size
+    if kind == "unsupported":
+        return False
+    if kind == "sticker":
+        suffix = Path(item.filename).suffix.lower()
+        if suffix == ".tgs" or item.mime_type == "application/x-tgsticker":
+            return False
+        if not config.sync_stickers:
+            return False
+        return size is None or size <= BOT_API_MAX_FILE_BYTES
+    if kind == "document":
+        if not _is_image_document(item, None):
+            return False
+        return size is None or size <= BOT_API_MAX_FILE_BYTES
+    if kind in {"photo", "voice", "audio"}:
+        return size is None or size <= BOT_API_MAX_FILE_BYTES
+    if kind in {"video", "animation", "video_note"}:
+        limit = min(config.max_video_bytes, BOT_API_MAX_FILE_BYTES)
+        return size is None or size <= limit
+    return False
 
 
 def ffmpeg_available() -> bool:

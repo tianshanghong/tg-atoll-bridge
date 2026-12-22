@@ -211,3 +211,255 @@ async def test_sync_file_too_big_fallback(tmp_path: Path) -> None:
             assert res.status == "created"
             assert captured[0]["media"] == ["media123"]
             assert "[View full video](https://notes.example.com/posts/30)" in captured[0]["content"]
+
+
+@respx.mock
+async def test_sync_skips_downloading_non_image_document(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    get_file_route = respx.post("https://api.telegram.org/bot123:abc/getFile").mock(
+        return_value=httpx.Response(200, json={"ok": True, "result": {"file_path": "docs/report.pdf"}})
+    )
+    captured: list[dict] = []
+
+    def _create_handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content))
+        return httpx.Response(200, json={"url": "https://atoll.example.com/p/doc1"})
+
+    respx.post("https://atoll.example.com/api/post_create").mock(side_effect=_create_handler)
+
+    with Store(cfg.db_path) as store:
+        async with (
+            AtollClient(cfg.atoll_base_url, cfg.atoll_token) as atoll,
+            TelegramClient("123:abc") as tg,
+        ):
+            engine = SyncEngine(cfg, store, atoll, telegram=tg)
+            post = CanonicalPost(
+                msg_ids=[31],
+                primary_msg_id=31,
+                published_at="2026-03-02T00:00:00Z",
+                markdown="Quarterly report",
+                media=[
+                    CanonicalMedia(
+                        kind="document",
+                        filename="report.pdf",
+                        mime_type="application/pdf",
+                        file_size=120_000,
+                        telegram_file_id="doc_pdf_1",
+                    )
+                ],
+            )
+            res = await engine.sync_post(post)
+            assert res.status == "created"
+            assert not get_file_route.called
+            assert "[Attachment (report.pdf)](https://notes.example.com/posts/31)" in captured[0]["content"]
+
+
+class _FakeAtoll:
+    def __init__(self) -> None:
+        self.uploads: list[tuple[bytes, str, str, str]] = []
+        self.creates: list[dict] = []
+        self.updates: list[dict] = []
+        self.posts_by_page: list[dict] = []
+
+    async def profile_get(self) -> dict:
+        return {"domain": "atoll.example.com"}
+
+    async def upload_media(self, data: bytes, filename: str, mime_type: str, alt: str = "") -> dict:
+        self.uploads.append((data, filename, mime_type, alt))
+        return {"id": f"m{len(self.uploads)}"}
+
+    async def post_create(
+        self,
+        content: str,
+        *,
+        media: list[str] | None = None,
+        refs: list[dict[str, str]] | None = None,
+        published_at: str | None = None,
+        audience: str | None = None,
+    ) -> dict:
+        self.creates.append(
+            {
+                "content": content,
+                "media": media,
+                "refs": refs,
+                "published_at": published_at,
+                "audience": audience,
+            }
+        )
+        return {"url": f"https://atoll.example.com/p/fake-{len(self.creates)}"}
+
+    async def post_update(
+        self,
+        url: str,
+        *,
+        content: str | None = None,
+        media: list[str] | None = None,
+        quotes: list[str] | None = None,
+    ) -> dict:
+        self.updates.append({"url": url, "content": content, "media": media, "quotes": quotes})
+        return {"url": url}
+
+    async def post_list(self, *, only: str = "", before: str = "", limit: int = 100) -> dict:
+        return {"posts": self.posts_by_page, "next": ""}
+
+    async def notifications_list(self, *, before: str = "", limit: int = 50) -> dict:
+        return {"notifications": []}
+
+
+class _FakeMediaLoader:
+    def __init__(self, payload: bytes | None = None) -> None:
+        self.payload = payload
+        self.calls: list[str] = []
+
+    async def load(self, item: CanonicalMedia) -> tuple[bytes | None, bytes | None]:
+        self.calls.append(item.filename)
+        return self.payload, None
+
+    async def aclose(self) -> None:
+        return None
+
+
+async def test_album_edit_preserves_all_media_and_sibling_rows(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    fake_atoll = _FakeAtoll()
+    loader = _FakeMediaLoader(_jpeg_bytes())
+
+    with Store(cfg.db_path) as store:
+        engine = SyncEngine(cfg, store, fake_atoll, media_loader=loader)  # type: ignore[arg-type]
+
+        album = CanonicalPost(
+            msg_ids=[100, 101],
+            primary_msg_id=100,
+            media_group_id="grp-1",
+            published_at="2026-04-01T00:00:00Z",
+            markdown="Original album caption",
+            media=[
+                CanonicalMedia(
+                    kind="photo",
+                    filename="p1.jpg",
+                    mime_type="image/jpeg",
+                    telegram_file_id="fid1",
+                    telegram_file_unique_id="uniq1",
+                ),
+                CanonicalMedia(
+                    kind="photo",
+                    filename="p2.jpg",
+                    mime_type="image/jpeg",
+                    telegram_file_id="fid2",
+                    telegram_file_unique_id="uniq2",
+                ),
+            ],
+        )
+        r1 = await engine.sync_post(album)
+        assert r1.status == "created"
+        assert len(fake_atoll.uploads) == 2
+
+        # Telegram edited_channel_post delivers only the primary message (1 photo),
+        # so SyncEngine must preserve the album's existing media_ids (m1, m2) without wiping photo 2.
+        edited_single = CanonicalPost(
+            msg_ids=[100],
+            primary_msg_id=100,
+            media_group_id="grp-1",
+            published_at="2026-04-01T00:00:00Z",
+            markdown="Updated album caption",
+            media=[
+                CanonicalMedia(
+                    kind="photo",
+                    filename="p1.jpg",
+                    mime_type="image/jpeg",
+                    telegram_file_id="fid1-rotated",
+                    telegram_file_unique_id="uniq1",
+                )
+            ],
+        )
+        r2 = await engine.sync_post(edited_single, update_existing=True)
+        assert r2.status == "updated"
+        assert len(fake_atoll.uploads) == 2  # no re-upload
+        assert fake_atoll.updates[0]["media"] is None  # preserves existing album attachments
+        assert fake_atoll.updates[0]["content"] == "Updated album caption"
+
+        rec100 = store.get_synced(100)
+        rec101 = store.get_synced(101)
+        assert rec100 is not None and rec101 is not None
+        assert rec100.media_ids == ["m1", "m2"]
+        assert rec101.media_ids == ["m1", "m2"]
+        assert rec100.content_hash == rec101.content_hash
+
+
+async def test_single_photo_caption_edit_reuses_media_without_reupload(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    fake_atoll = _FakeAtoll()
+    loader = _FakeMediaLoader(_jpeg_bytes())
+
+    with Store(cfg.db_path) as store:
+        engine = SyncEngine(cfg, store, fake_atoll, media_loader=loader)  # type: ignore[arg-type]
+
+        post = CanonicalPost(
+            msg_ids=[200],
+            primary_msg_id=200,
+            published_at="2026-04-02T00:00:00Z",
+            markdown="Before edit",
+            media=[
+                CanonicalMedia(
+                    kind="photo",
+                    filename="photo_200.jpg",
+                    mime_type="image/jpeg",
+                    telegram_file_id="fid-old",
+                    telegram_file_unique_id="uniq-200",
+                )
+            ],
+        )
+        await engine.sync_post(post)
+        assert len(fake_atoll.uploads) == 1
+
+        edited = CanonicalPost(
+            msg_ids=[200],
+            primary_msg_id=200,
+            published_at="2026-04-02T00:00:00Z",
+            markdown="After edit",
+            media=[
+                CanonicalMedia(
+                    kind="photo",
+                    filename="photo_200.jpg",
+                    mime_type="image/jpeg",
+                    telegram_file_id="fid-new-rotated",
+                    telegram_file_unique_id="uniq-200",
+                )
+            ],
+        )
+        r = await engine.sync_post(edited, update_existing=True)
+        assert r.status == "updated"
+        assert len(fake_atoll.uploads) == 1  # reused!
+        assert fake_atoll.updates[0]["media"] == ["m1"]
+        assert fake_atoll.updates[0]["content"] == "After edit"
+
+
+async def test_reconcile_matches_pdf_document_with_fallback_note(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    fake_atoll = _FakeAtoll()
+    fake_atoll.posts_by_page = [
+        {
+            "url": "https://atoll.example.com/p/pdf-existing",
+            "published_at": "2026-04-03T00:00:00Z",
+            "content": "[Attachment (paper.pdf)](https://notes.example.com/posts/50)",
+        }
+    ]
+    loader = _FakeMediaLoader(None)
+
+    with Store(cfg.db_path) as store:
+        engine = SyncEngine(cfg, store, fake_atoll, media_loader=loader)  # type: ignore[arg-type]
+        index = await engine.reconcile_from_atoll()
+
+        pdf_post = CanonicalPost(
+            msg_ids=[50],
+            primary_msg_id=50,
+            published_at="2026-04-03T00:00:00Z",
+            markdown="",
+            media=[CanonicalMedia(kind="document", filename="paper.pdf", mime_type="application/pdf")],
+        )
+        res = await engine.sync_post(pdf_post, reconciled_index=index)
+        assert res.status == "reconciled"
+        assert res.atoll_url == "https://atoll.example.com/p/pdf-existing"
+        assert len(fake_atoll.creates) == 0
+
+

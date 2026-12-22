@@ -170,6 +170,7 @@ def _extract_media(msg: dict[str, Any]) -> list[CanonicalMedia]:
                 mime_type="image/jpeg",
                 file_size=best.get("file_size"),
                 telegram_file_id=str(best["file_id"]),
+                telegram_file_unique_id=str(best["file_unique_id"]) if best.get("file_unique_id") else None,
             )
         )
 
@@ -182,6 +183,7 @@ def _extract_media(msg: dict[str, Any]) -> list[CanonicalMedia]:
                 mime_type=str(v.get("mime_type") or "video/mp4"),
                 file_size=v.get("file_size"),
                 telegram_file_id=str(v["file_id"]),
+                telegram_file_unique_id=str(v["file_unique_id"]) if v.get("file_unique_id") else None,
                 thumb_telegram_file_id=_pick_largest_thumb(v),
             )
         )
@@ -195,6 +197,7 @@ def _extract_media(msg: dict[str, Any]) -> list[CanonicalMedia]:
                 mime_type=str(a.get("mime_type") or "video/mp4"),
                 file_size=a.get("file_size"),
                 telegram_file_id=str(a["file_id"]),
+                telegram_file_unique_id=str(a["file_unique_id"]) if a.get("file_unique_id") else None,
                 thumb_telegram_file_id=_pick_largest_thumb(a),
             )
         )
@@ -208,6 +211,7 @@ def _extract_media(msg: dict[str, Any]) -> list[CanonicalMedia]:
                 mime_type="video/mp4",
                 file_size=vn.get("file_size"),
                 telegram_file_id=str(vn["file_id"]),
+                telegram_file_unique_id=str(vn["file_unique_id"]) if vn.get("file_unique_id") else None,
                 thumb_telegram_file_id=_pick_largest_thumb(vn),
             )
         )
@@ -221,6 +225,7 @@ def _extract_media(msg: dict[str, Any]) -> list[CanonicalMedia]:
                 mime_type=str(vo.get("mime_type") or "audio/ogg"),
                 file_size=vo.get("file_size"),
                 telegram_file_id=str(vo["file_id"]),
+                telegram_file_unique_id=str(vo["file_unique_id"]) if vo.get("file_unique_id") else None,
             )
         )
 
@@ -234,6 +239,7 @@ def _extract_media(msg: dict[str, Any]) -> list[CanonicalMedia]:
                 file_size=au.get("file_size"),
                 alt=str(au.get("title") or ""),
                 telegram_file_id=str(au["file_id"]),
+                telegram_file_unique_id=str(au["file_unique_id"]) if au.get("file_unique_id") else None,
             )
         )
 
@@ -255,6 +261,7 @@ def _extract_media(msg: dict[str, Any]) -> list[CanonicalMedia]:
                 file_size=st.get("file_size"),
                 alt=str(st.get("emoji") or ""),
                 telegram_file_id=str(st["file_id"]),
+                telegram_file_unique_id=str(st["file_unique_id"]) if st.get("file_unique_id") else None,
             )
         )
 
@@ -267,6 +274,7 @@ def _extract_media(msg: dict[str, Any]) -> list[CanonicalMedia]:
                 mime_type=str(doc.get("mime_type") or "application/octet-stream"),
                 file_size=doc.get("file_size"),
                 telegram_file_id=str(doc["file_id"]),
+                telegram_file_unique_id=str(doc["file_unique_id"]) if doc.get("file_unique_id") else None,
                 thumb_telegram_file_id=_pick_largest_thumb(doc),
             )
         )

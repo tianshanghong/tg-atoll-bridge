@@ -1,9 +1,34 @@
 from __future__ import annotations
 
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from urllib.parse import urlparse
+
+
+def load_dotenv_file(path: Path) -> dict[str, str]:
+    """Load simple KEY=VALUE entries from a dotenv file without overriding existing env vars."""
+    if not path.is_file():
+        return {}
+    loaded: dict[str, str] = {}
+    for raw_line in path.read_text(encoding="utf-8").splitlines():
+        line = raw_line.strip()
+        if not line or line.startswith("#"):
+            continue
+        if line.startswith("export "):
+            line = line[len("export ") :].strip()
+        if "=" not in line:
+            continue
+        key, val = line.split("=", 1)
+        key = key.strip()
+        if not key or key in os.environ:
+            continue
+        val = val.strip()
+        if len(val) >= 2 and val[0] == val[-1] and val[0] in {'"', "'"}:
+            val = val[1:-1]
+        loaded[key] = val
+    return loaded
 
 
 def _parse_bool(raw: str | None, default: bool = False) -> bool:
@@ -103,9 +128,16 @@ class Config:
         *,
         require_bot: bool = True,
         require_atoll: bool = True,
-        env: dict[str, str] | None = None,
+        env: Mapping[str, str] | None = None,
+        env_file: Path | None = None,
     ) -> Config:
-        src = os.environ if env is None else env
+        if env is None:
+            src: dict[str, str] = {}
+            if env_file is not None:
+                src.update(load_dotenv_file(env_file))
+            src.update(os.environ)
+        else:
+            src = dict(env)
 
         atoll_base_url = src.get("ATOLL_BASE_URL", "").strip().rstrip("/")
         atoll_token = src.get("ATOLL_TOKEN", "").strip()

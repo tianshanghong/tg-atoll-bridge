@@ -98,3 +98,57 @@ def test_web_html_to_markdown() -> None:
     assert "> Quoted\n> two" in md
     assert quote == "https://example.org/a"
     assert "#tag" in tags
+
+
+def test_emphasis_whitespace_peels_outside_commonmark_delimiters() -> None:
+    text = "bold trailing world"
+    off_b, len_b = _utf16_offset_len(text, "bold ")
+    off_i, len_i = _utf16_offset_len(text, " world")
+    md, _, _ = entities_to_markdown(
+        text,
+        [
+            {"type": "bold", "offset": off_b, "length": len_b},
+            {"type": "italic", "offset": off_i, "length": len_i},
+        ],
+    )
+    assert md == "**bold** trailing *world*"
+
+    strike_text = "A  old  B"
+    off_s, len_s = _utf16_offset_len(strike_text, " old ")
+    md_s, _, _ = entities_to_markdown(
+        strike_text,
+        [{"type": "strikethrough", "offset": off_s, "length": len_s}],
+    )
+    assert md_s == "A  ~~old~~  B"
+
+
+def test_mid_text_blockquote_and_expandable_blockquote_separate_lines() -> None:
+    for btype in ("blockquote", "expandable_blockquote"):
+        text = "Intro: line one\nline two After"
+        off_q, len_q = _utf16_offset_len(text, "line one\nline two")
+        md, _, _ = entities_to_markdown(
+            text,
+            [{"type": btype, "offset": off_q, "length": len_q}],
+        )
+        assert md == "Intro: \n> line one\n> line two\nAfter" or md == "Intro:\n> line one\n> line two\nAfter"
+
+
+def test_nested_italic_inside_text_link_after_emoji() -> None:
+    text = "🚀 Read awesome guide now"
+    off_link, len_link = _utf16_offset_len(text, "awesome guide")
+    off_it, len_it = _utf16_offset_len(text, "awesome")
+    md, quote, _ = entities_to_markdown(
+        text,
+        [
+            {
+                "type": "text_link",
+                "offset": off_link,
+                "length": len_link,
+                "url": "https://guide.example/docs",
+            },
+            {"type": "italic", "offset": off_it, "length": len_it},
+        ],
+    )
+    assert md == "🚀 Read [*awesome* guide](https://guide.example/docs) now"
+    assert quote == "https://guide.example/docs"
+

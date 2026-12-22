@@ -48,13 +48,23 @@ def _extract_forwarded_from(block: Tag) -> str | None:
     return text or None
 
 
-def _extract_web_media(block: Tag, msg_id: int) -> tuple[list[CanonicalMedia], bool]:
+def _extract_web_media(
+    block: Tag, msg_id: int, channel_lower: str
+) -> tuple[list[CanonicalMedia], bool, list[int]]:
     media: list[CanonicalMedia] = []
     seen_urls: set[str] = set()
+    sibling_ids: list[int] = [msg_id]
     has_unsupported = block.select_one(".message_media_not_supported") is not None
 
     # Photos (both single and grouped albums)
     for photo_el in block.select("a.tgme_widget_message_photo_wrap"):
+        href = str(photo_el.get("href") or "").strip()
+        if href:
+            parts = urlparse(href).path.strip("/").split("/")
+            if len(parts) == 2 and parts[0].lower() == channel_lower and parts[1].isdigit():
+                sid = int(parts[1])
+                if sid not in sibling_ids:
+                    sibling_ids.append(sid)
         style = str(photo_el.get("style") or "")
         m = _BG_URL_RE.search(style)
         if not m:
@@ -113,7 +123,7 @@ def _extract_web_media(block: Tag, msg_id: int) -> tuple[list[CanonicalMedia], b
         filename = title_el.get_text(strip=True) if title_el else ""
         media.append(CanonicalMedia(kind="document", filename=filename))
 
-    return media, has_unsupported
+    return media, has_unsupported, sorted(sibling_ids)
 
 
 def parse_web_page(
@@ -158,12 +168,12 @@ def parse_web_page(
             channel_username=channel_username,
         )
 
-        media, has_unsupported = _extract_web_media(block, msg_id)
+        media, has_unsupported, msg_ids = _extract_web_media(block, msg_id, channel_lower)
 
         posts.append(
             CanonicalPost(
-                msg_ids=[msg_id],
-                primary_msg_id=msg_id,
+                msg_ids=msg_ids,
+                primary_msg_id=min(msg_ids),
                 published_at=published_at,
                 markdown=markdown,
                 quote_url=quote_url,
@@ -186,6 +196,7 @@ async def fetch_channel_history(
     max_id: int | None = None,
     page_delay: float = 0.2,
     max_pages: int = 200,
+    own_domains: set[str] | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> list[CanonicalPost]:
     channel = channel_username.strip().lstrip("@")
@@ -202,7 +213,7 @@ async def fetch_channel_history(
         for page_idx in range(max_pages):
             resp = await client.get(url)
             resp.raise_for_status()
-            page_posts = parse_web_page(resp.text, channel)
+            page_posts = parse_web_page(resp.text, channel, own_domains=own_domains)
             if not page_posts:
                 break
 

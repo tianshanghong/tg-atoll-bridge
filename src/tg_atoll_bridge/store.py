@@ -17,6 +17,7 @@ class SyncedPostRecord:
     source: str
     published_at: str
     synced_at: int
+    media_fingerprint: str = ""
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,7 @@ class Store:
                 atoll_url TEXT NOT NULL,
                 content_hash TEXT NOT NULL,
                 media_ids_json TEXT NOT NULL,
+                media_fingerprint TEXT NOT NULL DEFAULT '',
                 source TEXT NOT NULL,
                 published_at TEXT NOT NULL,
                 synced_at INTEGER NOT NULL
@@ -77,6 +79,18 @@ class Store:
             """
         )
         self._conn.commit()
+        self._migrate_schema()
+
+    def _migrate_schema(self) -> None:
+        cols = {
+            str(row["name"])
+            for row in self._conn.execute("PRAGMA table_info(synced_posts)").fetchall()
+        }
+        if "media_fingerprint" not in cols:
+            self._conn.execute(
+                "ALTER TABLE synced_posts ADD COLUMN media_fingerprint TEXT NOT NULL DEFAULT ''"
+            )
+            self._conn.commit()
 
     def close(self) -> None:
         self._conn.close()
@@ -94,6 +108,7 @@ class Store:
             atoll_url=str(row["atoll_url"]),
             content_hash=str(row["content_hash"]),
             media_ids=list(json.loads(row["media_ids_json"])),
+            media_fingerprint=str(row["media_fingerprint"] or ""),
             source=str(row["source"]),
             published_at=str(row["published_at"]),
             synced_at=int(row["synced_at"]),
@@ -118,6 +133,13 @@ class Store:
         ).fetchall()
         return [self._row_to_synced(r) for r in rows]
 
+    def get_album_msg_ids(self, atoll_url: str) -> list[int]:
+        rows = self._conn.execute(
+            "SELECT tg_msg_id FROM synced_posts WHERE atoll_url = ? ORDER BY tg_msg_id ASC",
+            (atoll_url,),
+        ).fetchall()
+        return [int(r["tg_msg_id"]) for r in rows]
+
     def record_synced_post(
         self,
         *,
@@ -128,6 +150,7 @@ class Store:
         media_ids: list[str],
         source: str,
         published_at: str,
+        media_fingerprint: str = "",
         synced_at: int | None = None,
     ) -> None:
         ts = int(time.time() * 1000) if synced_at is None else synced_at
@@ -139,18 +162,29 @@ class Store:
                     """
                     INSERT INTO synced_posts (
                         tg_msg_id, media_group_id, atoll_url, content_hash,
-                        media_ids_json, source, published_at, synced_at
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                        media_ids_json, media_fingerprint, source, published_at, synced_at
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(tg_msg_id) DO UPDATE SET
                         media_group_id = excluded.media_group_id,
                         atoll_url = excluded.atoll_url,
                         content_hash = excluded.content_hash,
                         media_ids_json = excluded.media_ids_json,
+                        media_fingerprint = excluded.media_fingerprint,
                         source = excluded.source,
                         published_at = excluded.published_at,
                         synced_at = excluded.synced_at
                     """,
-                    (mid, media_group_id, atoll_url, content_hash, media_json, source, published_at, ts),
+                    (
+                        mid,
+                        media_group_id,
+                        atoll_url,
+                        content_hash,
+                        media_json,
+                        media_fingerprint,
+                        source,
+                        published_at,
+                        ts,
+                    ),
                 )
 
     def get_state(self, key: str) -> str | None:

@@ -27,17 +27,21 @@ class CanonicalMedia:
     local_path: Path | None = None
     remote_url: str | None = None
     telegram_file_id: str | None = None
+    telegram_file_unique_id: str | None = None
     thumb_telegram_file_id: str | None = None
     thumb_local_path: Path | None = None
     thumb_remote_url: str | None = None
 
     def fingerprint(self) -> str:
+        # Prefer stable Telegram file_unique_id over rotatable file_id so caption
+        # edits don't trigger unnecessary media re-uploads.
+        stable_tg_id = self.telegram_file_unique_id or self.telegram_file_id or ""
         parts = [
             self.kind,
             self.filename,
             self.mime_type,
             str(self.file_size or ""),
-            self.telegram_file_id or "",
+            stable_tg_id,
             self.local_path.name if self.local_path else "",
             self.remote_url or "",
         ]

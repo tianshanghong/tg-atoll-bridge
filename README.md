@@ -92,14 +92,26 @@ docker compose up -d
 
 ## CLI Reference
 
+All commands automatically load `.env` from the current directory (without overriding existing environment variables); pass `--env-file <path>` to use another file.
+
 | Command | Description |
 | --- | --- |
 | `tg-atoll-bridge check` | Verify config, Atoll API, Telegram Bot API, `ffmpeg`, and SQLite access. |
 | `tg-atoll-bridge run` | Start live channel sync and optional Atoll notification polling daemon. |
-| `tg-atoll-bridge backfill-web [options]` | Backfill from public `https://t.me/s/<channel>`. Options: `--dry-run`, `--limit N`, `--min-id N`, `--max-id N`, `--delay SEC`, `--no-reconcile`, `--update-existing`. |
+| `tg-atoll-bridge backfill-web [options]` | Backfill from public `https://t.me/s/<channel>`. Options: `--dry-run`, `--estimate-media`, `--limit N`, `--min-id N`, `--max-id N`, `--delay SEC`, `--no-reconcile`, `--update-existing`. |
 | `tg-atoll-bridge backfill-export <result.json> [options]` | Backfill from a Telegram Desktop `result.json` export with the same options. |
 | `tg-atoll-bridge reconcile` | Fetch `post_list` from Atoll and report reconciliation coverage. |
 | `tg-atoll-bridge status` | Show local SQLite sync counts and polling cursors. |
+
+## Architecture
+
+- `ports.py` — `Protocol` interfaces (`AtollGateway`, `TelegramGateway`, `StateRepository`, `MediaLoader`) for clean dependency inversion and fast in-memory testing.
+- `sync.py` — Idempotent sync engine with `DefaultMediaLoader`, edit media preservation (multi-message albums and caption-only edits using stable `file_unique_id`), and deterministic fallback reconciliation.
+- `album_buffer.py` — Sliding debounce buffer for Telegram `media_group_id` albums with pending update-ID watermark tracking.
+- `notifications.py` — Atoll notification polling, first-boot seeding, reaction re-notification, and reply target registration.
+- `dm_router.py` — Strict owner-only Telegram DM command and reply handler.
+- `daemon.py` — Thin runtime orchestrator with crash-safe offset watermarks (holds offset on transient 5xx failures and unflushed albums; advances past permanent 4xx errors).
+- `media.py` — Per-kind download policy (`should_download_media`), EXIF-safe WebP compression, and mandatory `ffmpeg` OGG→MP3 voice transcoding.
 
 ## Security Notes
 

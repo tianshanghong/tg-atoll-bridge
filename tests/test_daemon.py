@@ -231,3 +231,107 @@ async def test_daemon_notifications_seed_reply_and_ignore_stranger(tmp_path: Pat
             # Reaction notification delivers DM #503
             assert await daemon.poll_notifications_once() == 1
             assert "Bob" in sent_dms[-1]["text"]
+
+
+@respx.mock
+async def test_daemon_offset_watermark_protects_transient_5xx_and_advances_4xx(
+    tmp_path: Path,
+) -> None:
+    cfg = _cfg(tmp_path)
+    attempts = 0
+
+    def _create_5xx_then_4xx(_req: httpx.Request) -> httpx.Response:
+        nonlocal attempts
+        attempts += 1
+        if attempts <= 3:
+            return httpx.Response(503, text="Atoll down")
+        return httpx.Response(400, text="Bad payload")
+
+    respx.post("https://atoll.example.com/api/post_create").mock(side_effect=_create_5xx_then_4xx)
+
+    with Store(cfg.db_path) as store:
+        store.set_state("last_update_id", "10")
+        async with (
+            AtollClient(cfg.atoll_base_url, cfg.atoll_token, max_retries=1) as atoll,
+            TelegramClient("123:abc") as tg,
+        ):
+            engine = SyncEngine(cfg, store, atoll, telegram=tg)
+            daemon = BridgeDaemon(cfg, store, atoll, tg, engine)
+
+            # Transient 5xx MUST NOT advance last_update_id (prevents silent loss)
+            await daemon.process_update(
+                {
+                    "update_id": 11,
+                    "channel_post": {
+                        "message_id": 300,
+                        "date": 1700000000,
+                        "chat": {"id": -100555, "username": "my_channel", "type": "channel"},
+                        "text": "Retry me",
+                    },
+                }
+            )
+            assert store.get_state("last_update_id") == "10"
+
+            # Permanent 4xx logs and DOES advance last_update_id (prevents poison-pill deadlock)
+            attempts = 3
+            await daemon.process_update(
+                {
+                    "update_id": 12,
+                    "channel_post": {
+                        "message_id": 301,
+                        "date": 1700000000,
+                        "chat": {"id": -100555, "username": "my_channel", "type": "channel"},
+                        "text": "Bad request",
+                    },
+                }
+            )
+            assert store.get_state("last_update_id") == "12"
+
+
+@respx.mock
+async def test_daemon_holds_offset_watermark_until_album_flushes(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    respx.post("https://atoll.example.com/api/post_create").mock(
+        return_value=httpx.Response(200, json={"url": "https://atoll.example.com/p/alb1"})
+    )
+
+    with Store(cfg.db_path) as store:
+        store.set_state("last_update_id", "49")
+        async with (
+            AtollClient(cfg.atoll_base_url, cfg.atoll_token) as atoll,
+            TelegramClient("123:abc") as tg,
+        ):
+            engine = SyncEngine(cfg, store, atoll, telegram=tg)
+            daemon = BridgeDaemon(cfg, store, atoll, tg, engine)
+
+            await daemon.process_update(
+                {
+                    "update_id": 50,
+                    "channel_post": {
+                        "message_id": 400,
+                        "date": 1700000000,
+                        "media_group_id": "g-wm",
+                        "chat": {"id": -100555, "username": "my_channel", "type": "channel"},
+                        "text": "Album watermark",
+                    },
+                }
+            )
+            await daemon.process_update(
+                {
+                    "update_id": 51,
+                    "channel_post": {
+                        "message_id": 401,
+                        "date": 1700000000,
+                        "media_group_id": "g-wm",
+                        "chat": {"id": -100555, "username": "my_channel", "type": "channel"},
+                        "text": "",
+                    },
+                }
+            )
+            # While album is buffered, watermark must NOT advance past 49
+            assert store.get_state("last_update_id") == "49"
+
+            await asyncio.sleep(0.15)
+            # After successful flush, watermark advances to 51
+            assert store.get_state("last_update_id") == "51"
+

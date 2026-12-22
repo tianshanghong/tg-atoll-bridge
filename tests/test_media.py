@@ -6,7 +6,7 @@ import pytest
 from PIL import Image
 
 from tg_atoll_bridge.config import Config
-from tg_atoll_bridge.media import ffmpeg_available, process_media
+from tg_atoll_bridge.media import ffmpeg_available, process_media, should_download_media
 from tg_atoll_bridge.models import CanonicalMedia
 
 
@@ -130,3 +130,77 @@ def test_tgs_sticker_and_pdf_document_fallback(tmp_path: Path) -> None:
     pm2, note2 = process_media(doc, b"%PDF-1.7", config=cfg, fallback_url="https://notes.example.com/posts/4")
     assert pm2 is None
     assert note2 == "[Attachment (report.pdf)](https://notes.example.com/posts/4)"
+
+
+def test_should_download_media_policy(tmp_path: Path) -> None:
+    cfg = _make_config(tmp_path, max_video_mb=5.0, max_audio_mb=5.0, sync_stickers=False)
+    mb = 1024 * 1024
+
+    # Non-image documents are never downloaded
+    assert not should_download_media(
+        CanonicalMedia(kind="document", filename="report.pdf", mime_type="application/pdf", file_size=100_000),
+        cfg,
+    )
+    assert not should_download_media(
+        CanonicalMedia(kind="document", filename="archive.zip", mime_type="application/zip", file_size=100_000),
+        cfg,
+    )
+
+    # Image documents larger than max_video_mb (but <= 20 MB Bot API cap) still download for WebP compression
+    assert should_download_media(
+        CanonicalMedia(kind="document", filename="scan.png", mime_type="image/png", file_size=8 * mb),
+        cfg,
+    )
+    assert not should_download_media(
+        CanonicalMedia(kind="document", filename="huge.png", mime_type="image/png", file_size=21 * mb),
+        cfg,
+    )
+
+    # Photos & voice/audio allow up to 20 MB (voice shrinks during 96k MP3 transcode)
+    assert should_download_media(
+        CanonicalMedia(kind="photo", filename="p.jpg", mime_type="image/jpeg", file_size=12 * mb),
+        cfg,
+    )
+    assert not should_download_media(
+        CanonicalMedia(kind="photo", filename="p.jpg", mime_type="image/jpeg", file_size=21 * mb),
+        cfg,
+    )
+    assert should_download_media(
+        CanonicalMedia(kind="voice", filename="v.oga", mime_type="audio/ogg", file_size=8 * mb),
+        cfg,
+    )
+    assert should_download_media(
+        CanonicalMedia(kind="audio", filename="a.wav", mime_type="audio/wav", file_size=15 * mb),
+        cfg,
+    )
+
+    # Videos/animations/video_notes respect max_video_bytes
+    for vkind in ("video", "animation", "video_note"):
+        assert should_download_media(
+            CanonicalMedia(kind=vkind, filename="c.mp4", mime_type="video/mp4", file_size=4 * mb),  # type: ignore[arg-type]
+            cfg,
+        )
+        assert not should_download_media(
+            CanonicalMedia(kind=vkind, filename="c.mp4", mime_type="video/mp4", file_size=6 * mb),  # type: ignore[arg-type]
+            cfg,
+        )
+
+    # Stickers: .tgs always False; static follows sync_stickers
+    assert not should_download_media(
+        CanonicalMedia(kind="sticker", filename="s.tgs", mime_type="application/x-tgsticker", file_size=50_000),
+        cfg,
+    )
+    assert not should_download_media(
+        CanonicalMedia(kind="sticker", filename="s.webp", mime_type="image/webp", file_size=50_000),
+        cfg,
+    )
+    cfg_stickers = _make_config(tmp_path, sync_stickers=True)
+    assert should_download_media(
+        CanonicalMedia(kind="sticker", filename="s.webp", mime_type="image/webp", file_size=50_000),
+        cfg_stickers,
+    )
+    assert not should_download_media(
+        CanonicalMedia(kind="sticker", filename="s.tgs", mime_type="application/x-tgsticker", file_size=50_000),
+        cfg_stickers,
+    )
+

@@ -1,4 +1,7 @@
-from tg_atoll_bridge.backfill_web import parse_web_page
+import httpx
+import respx
+
+from tg_atoll_bridge.backfill_web import fetch_channel_history, parse_web_page
 
 SAMPLE_HTML = """
 <html><body>
@@ -60,3 +63,47 @@ def test_parse_web_page_extracts_all_types() -> None:
 
     assert p12.has_unsupported_media is True
     assert p12.markdown == ""
+
+
+def test_parse_web_page_extracts_sibling_album_msg_ids() -> None:
+    html = """
+<html><body>
+<div class="tgme_widget_message" data-post="my_channel/11">
+  <div class="tgme_widget_message_grouped_wrap">
+    <a class="tgme_widget_message_photo_wrap" href="https://t.me/my_channel/11" style="background-image:url('https://cdn.example/p1.jpg')"></a>
+    <a class="tgme_widget_message_photo_wrap" href="https://t.me/my_channel/12" style="background-image:url('https://cdn.example/p2.jpg')"></a>
+  </div>
+  <div class="tgme_widget_message_text js-message_text">Two-photo album</div>
+  <div class="tgme_widget_message_footer">
+    <time datetime="2026-01-02T09:00:00+00:00"></time>
+  </div>
+</div>
+</body></html>
+"""
+    posts = parse_web_page(html, "my_channel")
+    assert len(posts) == 1
+    assert posts[0].primary_msg_id == 11
+    assert posts[0].msg_ids == [11, 12]
+
+
+@respx.mock
+async def test_fetch_channel_history_forwards_own_domains() -> None:
+    html = """
+<html><body>
+<div class="tgme_widget_message" data-post="my_channel/1">
+  <div class="tgme_widget_message_text js-message_text">Mirror <a href="https://notes.example.com/posts/99">post</a> and <a href="https://atoll.example.com/p/1">self</a></div>
+  <div class="tgme_widget_message_footer">
+    <time datetime="2026-01-01T00:00:00+00:00"></time>
+  </div>
+</div>
+</body></html>
+"""
+    respx.get("https://t.me/s/my_channel").mock(return_value=httpx.Response(200, text=html))
+    posts = await fetch_channel_history(
+        "my_channel",
+        own_domains={"notes.example.com", "atoll.example.com"},
+        page_delay=0.0,
+    )
+    assert len(posts) == 1
+    assert posts[0].quote_url is None
+

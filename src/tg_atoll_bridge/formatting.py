@@ -16,13 +16,15 @@ _ENTITY_PRIORITY = {
     "blockquote": 1,
     "expandable_blockquote": 1,
     "text_link": 2,
-    "url": 2,
     "bold": 3,
     "italic": 4,
     "strikethrough": 5,
     "spoiler": 6,
     "code": 7,
 }
+
+_INLINE_EMPHASIS_TYPES = {"bold", "italic", "strikethrough"}
+_BLOCKQUOTE_TYPES = {"blockquote", "expandable_blockquote"}
 
 
 def _is_external_quote_candidate(
@@ -92,8 +94,10 @@ def _format_entity_open(entity: dict) -> str:
     if etype == "pre":
         lang = str(entity.get("language") or "").strip()
         return f"```{lang}\n"
-    if etype in {"blockquote", "expandable_blockquote"}:
+    if etype in _BLOCKQUOTE_TYPES:
         return "\n> "
+    if etype in _BLOCKQUOTE_TYPES:
+        return "\n"
     if etype == "text_link":
         return "["
     if etype == "spoiler":
@@ -113,6 +117,8 @@ def _format_entity_close(entity: dict) -> str:
         return "`"
     if etype == "pre":
         return "\n```"
+    if etype in _BLOCKQUOTE_TYPES:
+        return "\n"
     if etype == "text_link":
         href = str(entity.get("url") or entity.get("href") or "").strip()
         return f"]({href})" if href else "]"
@@ -168,9 +174,19 @@ def entities_to_markdown(
             url_candidates.append(slice_text.strip())
 
         if etype in _ENTITY_PRIORITY:
+            adj_offset, adj_end = offset, end
+            if etype in _INLINE_EMPHASIS_TYPES:
+                lead = len(slice_text) - len(slice_text.lstrip())
+                trail = len(slice_text) - len(slice_text.rstrip())
+                if lead:
+                    adj_offset += len(slice_text[:lead].encode("utf-16-le")) // 2
+                if trail:
+                    adj_end -= len(slice_text[-trail:].encode("utf-16-le")) // 2
+                if adj_offset >= adj_end:
+                    continue
             item = dict(ent)
-            item["offset"] = offset
-            item["end"] = end
+            item["offset"] = adj_offset
+            item["end"] = adj_end
             supported.append(item)
 
     for tag in extract_hashtags(text):
@@ -199,6 +215,7 @@ def entities_to_markdown(
         sorted_bounds = sorted(boundaries)
         out: list[str] = []
         active: list[dict] = []
+        trim_next_space = False
 
         for idx, pos in enumerate(sorted_bounds):
             if pos in closes:
@@ -207,6 +224,8 @@ def entities_to_markdown(
                 while active and to_close:
                     top = active.pop()
                     out.append(_format_entity_close(top))
+                    if top["type"] in _BLOCKQUOTE_TYPES:
+                        trim_next_space = True
                     if id(top) in to_close:
                         to_close.remove(id(top))
                     else:
@@ -225,17 +244,17 @@ def entities_to_markdown(
                 for item in items:
                     if in_code:
                         continue
-                    marker = _format_entity_open(item)
-                    if item["type"] in {"blockquote", "expandable_blockquote"}:
-                        out.append(marker)
-                    else:
-                        out.append(marker)
+                    out.append(_format_entity_open(item))
                     active.append(item)
+                    trim_next_space = False
 
             if idx + 1 < len(sorted_bounds):
                 nxt = sorted_bounds[idx + 1]
                 chunk = _utf16_slice(raw, pos, nxt)
-                if any(a.get("type") in {"blockquote", "expandable_blockquote"} for a in active):
+                if trim_next_space:
+                    chunk = chunk.lstrip(" \t")
+                    trim_next_space = False
+                if any(a.get("type") in _BLOCKQUOTE_TYPES for a in active):
                     chunk = chunk.replace("\n", "\n> ")
                 out.append(chunk)
 
