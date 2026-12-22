@@ -8,6 +8,7 @@ import respx
 from tg_atoll_bridge.atoll import AtollClient
 from tg_atoll_bridge.config import Config
 from tg_atoll_bridge.daemon import BridgeDaemon
+from tg_atoll_bridge.models import CanonicalPost
 from tg_atoll_bridge.store import Store
 from tg_atoll_bridge.sync import SyncEngine
 from tg_atoll_bridge.telegram import TelegramClient
@@ -433,4 +434,193 @@ async def test_daemon_holds_offset_watermark_until_album_flushes(tmp_path: Path)
             await asyncio.sleep(0.15)
             # After successful flush, watermark advances to 51
             assert store.get_state("last_update_id") == "51"
+
+
+@respx.mock
+async def test_startup_backfill_disabled_by_default(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    calls = 0
+
+    async def _fetcher(**_kwargs: object) -> list[CanonicalPost]:
+        nonlocal calls
+        calls += 1
+        return []
+
+    with Store(cfg.db_path) as store:
+        async with (
+            AtollClient(cfg.atoll_base_url, cfg.atoll_token) as atoll,
+            TelegramClient("123:abc") as tg,
+        ):
+            engine = SyncEngine(cfg, store, atoll, telegram=tg)
+            daemon = BridgeDaemon(cfg, store, atoll, tg, engine, backfill_fetcher=_fetcher)
+            assert await daemon.run_startup_backfill() is True
+            assert calls == 0
+            assert store.get_state("initial_backfill_done") is None
+
+
+@respx.mock
+async def test_startup_backfill_runs_once_respects_limit_and_skips_restart(
+    tmp_path: Path,
+) -> None:
+    cfg = Config(
+        **{
+            **_cfg(tmp_path).__dict__,
+            "auto_backfill_on_start": "web",
+            "auto_backfill_delay": 0.0,
+            "auto_backfill_limit": 2,
+        }
+    )
+    history = [
+        CanonicalPost(msg_ids=[1], primary_msg_id=1, published_at="2026-01-01T00:00:00Z", markdown="Old 1"),
+        CanonicalPost(msg_ids=[2], primary_msg_id=2, published_at="2026-01-02T00:00:00Z", markdown="Keep 2"),
+        CanonicalPost(msg_ids=[3], primary_msg_id=3, published_at="2026-01-03T00:00:00Z", markdown="Keep 3"),
+    ]
+    fetch_calls = 0
+    created: list[str] = []
+
+    async def _fetcher(**_kwargs: object) -> list[CanonicalPost]:
+        nonlocal fetch_calls
+        fetch_calls += 1
+        return list(history)
+
+    respx.post("https://atoll.example.com/api/post_list").mock(
+        return_value=httpx.Response(200, json={"posts": [], "next": ""})
+    )
+
+    def _create(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        created.append(body["content"])
+        return httpx.Response(200, json={"url": f"https://atoll.example.com/p/{len(created)}"})
+
+    respx.post("https://atoll.example.com/api/post_create").mock(side_effect=_create)
+
+    with Store(cfg.db_path) as store:
+        async with (
+            AtollClient(cfg.atoll_base_url, cfg.atoll_token) as atoll,
+            TelegramClient("123:abc") as tg,
+        ):
+            engine = SyncEngine(cfg, store, atoll, telegram=tg)
+            daemon = BridgeDaemon(cfg, store, atoll, tg, engine, backfill_fetcher=_fetcher)
+            assert await daemon.run_startup_backfill() is True
+            # Selects the 2 newest posts, synced oldest -> newest
+            assert created == ["Keep 2", "Keep 3"]
+            assert fetch_calls == 1
+            assert store.get_state("initial_backfill_done") == "web"
+
+            # Second startup skips fetcher entirely
+            assert await daemon.run_startup_backfill() is True
+            assert fetch_calls == 1
+
+
+@respx.mock
+async def test_startup_backfill_stop_interrupt_and_resume(tmp_path: Path) -> None:
+    cfg = Config(
+        **{
+            **_cfg(tmp_path).__dict__,
+            "auto_backfill_on_start": "web",
+            "auto_backfill_delay": 0.0,
+        }
+    )
+    history = [
+        CanonicalPost(msg_ids=[10], primary_msg_id=10, published_at="2026-02-01T00:00:00Z", markdown="P10"),
+        CanonicalPost(msg_ids=[11], primary_msg_id=11, published_at="2026-02-02T00:00:00Z", markdown="P11"),
+        CanonicalPost(msg_ids=[12], primary_msg_id=12, published_at="2026-02-03T00:00:00Z", markdown="P12"),
+    ]
+    created: list[str] = []
+    daemon_ref: list[BridgeDaemon] = []
+
+    async def _fetcher(**_kwargs: object) -> list[CanonicalPost]:
+        return list(history)
+
+    respx.post("https://atoll.example.com/api/post_list").mock(
+        return_value=httpx.Response(200, json={"posts": [], "next": ""})
+    )
+
+    def _create(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        created.append(body["content"])
+        if len(created) == 1 and daemon_ref:
+            daemon_ref[0].request_stop()
+        return httpx.Response(200, json={"url": f"https://atoll.example.com/p/{len(created)}"})
+
+    respx.post("https://atoll.example.com/api/post_create").mock(side_effect=_create)
+
+    with Store(cfg.db_path) as store:
+        async with (
+            AtollClient(cfg.atoll_base_url, cfg.atoll_token) as atoll,
+            TelegramClient("123:abc") as tg,
+        ):
+            engine = SyncEngine(cfg, store, atoll, telegram=tg)
+            d1 = BridgeDaemon(cfg, store, atoll, tg, engine, backfill_fetcher=_fetcher)
+            daemon_ref.append(d1)
+            assert await d1.run_startup_backfill() is False
+            assert created == ["P10"]
+            assert store.get_state("initial_backfill_done") is None
+
+            # Resume finishes remaining posts without duplicating P10
+            d2 = BridgeDaemon(cfg, store, atoll, tg, engine, backfill_fetcher=_fetcher)
+            assert await d2.run_startup_backfill() is True
+            assert created == ["P10", "P11", "P12"]
+            assert store.get_state("initial_backfill_done") == "web"
+
+
+@respx.mock
+async def test_startup_backfill_skips_4xx_and_raises_5xx(tmp_path: Path) -> None:
+    cfg = Config(
+        **{
+            **_cfg(tmp_path).__dict__,
+            "auto_backfill_on_start": "web",
+            "auto_backfill_delay": 0.0,
+        }
+    )
+    history = [
+        CanonicalPost(msg_ids=[20], primary_msg_id=20, published_at="2026-03-01T00:00:00Z", markdown="Bad400"),
+        CanonicalPost(msg_ids=[21], primary_msg_id=21, published_at="2026-03-02T00:00:00Z", markdown="Good21"),
+    ]
+    mode = "4xx"
+
+    async def _fetcher(**_kwargs: object) -> list[CanonicalPost]:
+        return list(history)
+
+    respx.post("https://atoll.example.com/api/post_list").mock(
+        return_value=httpx.Response(200, json={"posts": [], "next": ""})
+    )
+
+    def _create(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        if mode == "4xx" and body["content"] == "Bad400":
+            return httpx.Response(400, text="Bad payload")
+        if mode == "5xx":
+            return httpx.Response(503, text="Atoll unavailable")
+        return httpx.Response(200, json={"url": "https://atoll.example.com/p/21"})
+
+    respx.post("https://atoll.example.com/api/post_create").mock(side_effect=_create)
+
+    with Store(cfg.db_path) as store:
+        async with (
+            AtollClient(cfg.atoll_base_url, cfg.atoll_token, max_retries=1) as atoll,
+            TelegramClient("123:abc") as tg,
+        ):
+            engine = SyncEngine(cfg, store, atoll, telegram=tg)
+            d1 = BridgeDaemon(cfg, store, atoll, tg, engine, backfill_fetcher=_fetcher)
+            assert await d1.run_startup_backfill() is True
+            assert store.get_state("initial_backfill_done") == "web"
+            assert store.lookup_atoll_url(21) == "https://atoll.example.com/p/21"
+
+    # Transient 5xx raises and does NOT mark initial_backfill_done
+    mode = "5xx"
+    with Store(tmp_path / "db2.sqlite") as store2:
+        async with (
+            AtollClient(cfg.atoll_base_url, cfg.atoll_token, max_retries=1) as atoll,
+            TelegramClient("123:abc") as tg,
+        ):
+            engine2 = SyncEngine(cfg, store2, atoll, telegram=tg)
+            d2 = BridgeDaemon(cfg, store2, atoll, tg, engine2, backfill_fetcher=_fetcher)
+            try:
+                await d2.run_startup_backfill()
+                raise AssertionError("Expected transient AtollError")
+            except Exception as exc:
+                assert "503" in str(exc)
+            assert store2.get_state("initial_backfill_done") is None
+
 

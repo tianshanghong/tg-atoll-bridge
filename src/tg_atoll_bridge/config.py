@@ -60,6 +60,19 @@ def _parse_float(raw: str | None, default: float, name: str) -> float:
         raise ValueError(f"{name} must be a number, got {raw!r}") from exc
 
 
+def _parse_auto_backfill(raw: str | None) -> str:
+    if raw is None:
+        return "false"
+    val = raw.strip().lower()
+    if val in {"", "false", "0", "off", "no"}:
+        return "false"
+    if val in {"web", "true", "1", "yes", "on"}:
+        return "web"
+    raise ValueError(
+        f"AUTO_BACKFILL_ON_START must be 'false' or 'web', got {raw!r}"
+    )
+
+
 def _parse_hashtags(raw: str | None) -> tuple[str, ...]:
     source = "#nosync,#tgonly" if raw is None else raw
     tags: list[str] = []
@@ -93,6 +106,10 @@ class Config:
     skip_hashtags: tuple[str, ...] = ("#nosync", "#tgonly")
     sync_stickers: bool = False
     log_level: str = "INFO"
+    auto_backfill_on_start: str = "false"
+    auto_backfill_delay: float = 0.8
+    auto_backfill_min_id: int | None = None
+    auto_backfill_limit: int | None = None
 
     @property
     def db_path(self) -> Path:
@@ -182,4 +199,14 @@ class Config:
             skip_hashtags=_parse_hashtags(src.get("SKIP_HASHTAGS")),
             sync_stickers=_parse_bool(src.get("SYNC_STICKERS"), False),
             log_level=src.get("LOG_LEVEL", "INFO").strip().upper() or "INFO",
+            auto_backfill_on_start=_parse_auto_backfill(src.get("AUTO_BACKFILL_ON_START")),
+            auto_backfill_delay=_parse_float(
+                src.get("AUTO_BACKFILL_DELAY"), 0.8, "AUTO_BACKFILL_DELAY"
+            ),
+            auto_backfill_min_id=_parse_opt_int(
+                src.get("AUTO_BACKFILL_MIN_ID"), "AUTO_BACKFILL_MIN_ID"
+            ),
+            auto_backfill_limit=_parse_opt_int(
+                src.get("AUTO_BACKFILL_LIMIT"), "AUTO_BACKFILL_LIMIT"
+            ),
         )

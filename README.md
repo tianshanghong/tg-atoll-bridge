@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/python-3.12%2B-3776ab.svg" alt="Python 3.12+">
   <img src="https://img.shields.io/badge/docker-amd64%20%7C%20arm64-2496ed.svg" alt="Docker multi-arch">
   <img src="https://img.shields.io/badge/ports-zero%20inbound-34d399.svg" alt="Zero inbound ports">
-  <img src="https://img.shields.io/badge/tests-59%20passing-22c55e.svg" alt="Tests passing">
+  <img src="https://img.shields.io/badge/tests-69%20passing-22c55e.svg" alt="Tests passing">
 </p>
 
 **Keep posting fast in Telegram. Own your audience, federation, and AI curation on Atoll.**
@@ -103,6 +103,12 @@ tg-atoll-bridge backfill-web
 # 4. Optional: later upgrade media in place from Telegram Desktop result.json
 tg-atoll-bridge backfill-export ./export/result.json --update-existing
 ```
+
+### Auto-Backfill on First Start (Optional)
+
+For Docker / GitOps deployments, set `AUTO_BACKFILL_ON_START=web` to run an idempotent `t.me/s/<channel>` backfill once **before** live polling begins (tracked via `initial_backfill_done` in `bridge.db`). Subsequent restarts skip it automatically, and `SIGTERM` interrupts cleanly so the next start resumes with zero duplicates. Optional throttles/bounds: `AUTO_BACKFILL_DELAY` (`0.8`), `AUTO_BACKFILL_MIN_ID`, and `AUTO_BACKFILL_LIMIT` (newest `N` posts).
+
+Cross-source migrations (`backfill-web` ↔ `backfill-export`) check **any** album message ID in `bridge.db` and back up lost-DB reconciliation with exact → stripped plain-text → unique-timestamp matching. Reconciled rows leave `content_hash` / `media_fingerprint` blank so plain reruns skip while `--update-existing` can still upgrade media in place.
 
 ## CLI Reference
 

@@ -11,7 +11,7 @@
   <img src="https://img.shields.io/badge/python-3.12%2B-3776ab.svg" alt="Python 3.12+">
   <img src="https://img.shields.io/badge/docker-amd64%20%7C%20arm64-2496ed.svg" alt="Docker multi-arch">
   <img src="https://img.shields.io/badge/ports-zero%20inbound-34d399.svg" alt="Zero inbound ports">
-  <img src="https://img.shields.io/badge/tests-59%20passing-22c55e.svg" alt="Tests passing">
+  <img src="https://img.shields.io/badge/tests-69%20passing-22c55e.svg" alt="Tests passing">
 </p>
 
 **继续用 Telegram 极速记录，同时把数据主权、去中心化社交和 AI 策展交给 Atoll。**
@@ -103,6 +103,12 @@ tg-atoll-bridge backfill-web
 # 4. 可选：后续拿到 Telegram Desktop result.json 后原地无损升级媒体
 tg-atoll-bridge backfill-export ./export/result.json --update-existing
 ```
+
+### 首次启动自动幂等回填（可选）
+
+对于 Docker / GitOps 一键部署，可设置 `AUTO_BACKFILL_ON_START=web`：容器首次启动会在开启实时轮询**之前**串行完成一次幂等 `t.me/s/<channel>` 历史回填，并在 `bridge.db` 写入 `initial_backfill_done` 标记。后续重启自动跳过；中途收到 `SIGTERM` 会优雅退出，下次启动自动从断点续传且零重复。可选参数：`AUTO_BACKFILL_DELAY`（默认 `0.8` 秒）、`AUTO_BACKFILL_MIN_ID`、`AUTO_BACKFILL_LIMIT`（最新 `N` 条）。
+
+跨源迁移（`backfill-web` ↔ `backfill-export`）会匹配相册内**任意**一个已记录的 `tg_msg_id` 并补齐缺失的 sibling 映射；即使丢失 `bridge.db`，也会按「精确匹配 → 去格式纯文本 → 唯一秒级时间戳」三级对账，且对账补录的行留空 `content_hash`/`media_fingerprint`，保证普通重跑跳过、`--update-existing` 仍可原地升级高清媒体。
 
 ## CLI 命令一览
 

@@ -4,10 +4,12 @@ import asyncio
 import contextlib
 import logging
 import signal
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from tg_atoll_bridge.album_buffer import AlbumDebouncer
 from tg_atoll_bridge.atoll import AtollError
+from tg_atoll_bridge.backfill_web import fetch_channel_history
 from tg_atoll_bridge.config import Config
 from tg_atoll_bridge.dm_router import OwnerDmRouter
 from tg_atoll_bridge.models import CanonicalPost
@@ -15,6 +17,8 @@ from tg_atoll_bridge.notifications import NotificationRelay, format_notification
 from tg_atoll_bridge.ports import AtollGateway, StateRepository, TelegramGateway
 from tg_atoll_bridge.sync import SyncEngine
 from tg_atoll_bridge.telegram import parse_telegram_message
+
+BackfillFetcher = Callable[..., Awaitable[list[CanonicalPost]]]
 
 log = logging.getLogger(__name__)
 
@@ -33,12 +37,15 @@ class BridgeDaemon:
         atoll: AtollGateway,
         telegram: TelegramGateway,
         sync_engine: SyncEngine,
+        *,
+        backfill_fetcher: BackfillFetcher | None = None,
     ) -> None:
         self.config = config
         self.store = store
         self.atoll = atoll
         self.telegram = telegram
         self.sync_engine = sync_engine
+        self._backfill_fetcher: BackfillFetcher = backfill_fetcher or fetch_channel_history
         self._albums = AlbumDebouncer(
             config.album_debounce_seconds,
             on_flush=self._on_album_flushed,
@@ -233,6 +240,87 @@ class BridgeDaemon:
                     self._stop_event.wait(), timeout=float(self.config.notify_poll_seconds)
                 )
 
+    async def run_startup_backfill(self) -> bool:
+        """Run opt-in idempotent history backfill before starting live polling.
+
+        Returns True when live polling may start (either completed or skipped),
+        and False when interrupted by a graceful stop request.
+        """
+        mode = self.config.auto_backfill_on_start
+        if mode == "false":
+            return True
+        if self.store.get_state("initial_backfill_done") is not None:
+            log.info(
+                "Skipping startup backfill (already completed: %s)",
+                self.store.get_state("initial_backfill_done"),
+            )
+            return True
+
+        log.info(
+            "Starting idempotent startup backfill (mode=%s, min_id=%s, limit=%s)",
+            mode,
+            self.config.auto_backfill_min_id,
+            self.config.auto_backfill_limit,
+        )
+        reconciled_index = await self.sync_engine.reconcile_from_atoll()
+        if self._stop_event.is_set():
+            return False
+
+        posts = await self._backfill_fetcher(
+            channel_username=self.config.telegram_channel_username,
+            min_id=self.config.auto_backfill_min_id,
+            own_domains=self.config.own_domains,
+            page_delay=0.2,
+        )
+        if self.config.auto_backfill_limit is not None and self.config.auto_backfill_limit >= 0:
+            limit = self.config.auto_backfill_limit
+            posts = posts[-limit:] if limit > 0 else []
+
+        for idx, post in enumerate(posts, start=1):
+            if self._stop_event.is_set():
+                log.info("Startup backfill interrupted at %d/%d; will resume on next start", idx - 1, len(posts))
+                return False
+            try:
+                res = await self.sync_engine.sync_post(post, reconciled_index=reconciled_index)
+                log.info(
+                    "Startup backfill [%d/%d] msg=%s -> %s %s",
+                    idx,
+                    len(posts),
+                    post.msg_ids,
+                    res.status,
+                    res.atoll_url or "",
+                )
+            except Exception as exc:
+                if _is_permanent_atoll_error(exc):
+                    log.error(
+                        "Permanent Atoll error during startup backfill msg=%s (skipping): %s",
+                        post.msg_ids,
+                        exc,
+                    )
+                    continue
+                log.exception(
+                    "Transient error during startup backfill msg=%s; leaving marker unset",
+                    post.msg_ids,
+                )
+                raise
+
+            if (
+                self.config.auto_backfill_delay > 0
+                and res.status in {"created", "updated"}
+                and idx < len(posts)
+            ):
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(
+                        self._stop_event.wait(), timeout=self.config.auto_backfill_delay
+                    )
+                if self._stop_event.is_set():
+                    log.info("Startup backfill interrupted during delay; will resume on next start")
+                    return False
+
+        self.store.set_state("initial_backfill_done", mode)
+        log.info("Startup backfill complete (%d post(s) inspected)", len(posts))
+        return True
+
     async def run(self) -> None:
         loop = asyncio.get_running_loop()
         for sig in (signal.SIGTERM, signal.SIGINT):
@@ -244,16 +332,21 @@ class BridgeDaemon:
             self.config.telegram_channel_username,
             self.config.atoll_base_url,
         )
-        tg_task = asyncio.create_task(self._telegram_loop())
-        notify_task = asyncio.create_task(self._notification_loop())
-        stop_wait = asyncio.create_task(self._stop_event.wait())
-
         try:
-            await stop_wait
+            completed = await self.run_startup_backfill()
+            if not completed or self._stop_event.is_set():
+                return
+
+            tg_task = asyncio.create_task(self._telegram_loop())
+            notify_task = asyncio.create_task(self._notification_loop())
+            stop_wait = asyncio.create_task(self._stop_event.wait())
+            try:
+                await stop_wait
+            finally:
+                tg_task.cancel()
+                notify_task.cancel()
+                await asyncio.gather(tg_task, notify_task, return_exceptions=True)
+                await self.flush_all_albums()
         finally:
-            tg_task.cancel()
-            notify_task.cancel()
-            await asyncio.gather(tg_task, notify_task, return_exceptions=True)
-            await self.flush_all_albums()
             await self.sync_engine.aclose()
             log.info("Bridge stopped cleanly")

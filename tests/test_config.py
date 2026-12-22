@@ -112,3 +112,42 @@ def test_cli_parser_accepts_env_file_flag_before_and_on_subcommand() -> None:
     args_after = parser.parse_args(["backfill-web", "--env-file", "/tmp/sub.env", "--dry-run"])
     assert str(args_after.env_file) == "/tmp/sub.env"
     assert args_after.dry_run is True
+
+
+def test_auto_backfill_config_parsing_and_validation() -> None:
+    base = {
+        "ATOLL_BASE_URL": "https://atoll.example.com",
+        "ATOLL_TOKEN": "tok",
+        "TELEGRAM_CHANNEL_USERNAME": "my_channel",
+    }
+    default_cfg = Config.from_env(require_bot=False, env=base)
+    assert default_cfg.auto_backfill_on_start == "false"
+    assert default_cfg.auto_backfill_delay == 0.8
+    assert default_cfg.auto_backfill_min_id is None
+    assert default_cfg.auto_backfill_limit is None
+
+    for truthy in ("web", "WEB", "true", "1", "yes"):
+        cfg = Config.from_env(
+            require_bot=False,
+            env={
+                **base,
+                "AUTO_BACKFILL_ON_START": truthy,
+                "AUTO_BACKFILL_DELAY": "0.25",
+                "AUTO_BACKFILL_MIN_ID": "10",
+                "AUTO_BACKFILL_LIMIT": "25",
+            },
+        )
+        assert cfg.auto_backfill_on_start == "web"
+        assert cfg.auto_backfill_delay == 0.25
+        assert cfg.auto_backfill_min_id == 10
+        assert cfg.auto_backfill_limit == 25
+
+    for falsy in ("", "false", "0", "off", "no"):
+        cfg = Config.from_env(
+            require_bot=False, env={**base, "AUTO_BACKFILL_ON_START": falsy}
+        )
+        assert cfg.auto_backfill_on_start == "false"
+
+    with pytest.raises(ValueError, match="AUTO_BACKFILL_ON_START"):
+        Config.from_env(require_bot=False, env={**base, "AUTO_BACKFILL_ON_START": "ftp"})
+

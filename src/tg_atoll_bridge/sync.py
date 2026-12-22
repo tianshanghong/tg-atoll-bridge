@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -9,10 +9,16 @@ from typing import Any
 import httpx
 
 from tg_atoll_bridge.config import Config
-from tg_atoll_bridge.formatting import content_hash, normalize_for_reconcile, should_skip_post
+from tg_atoll_bridge.formatting import (
+    content_hash,
+    normalize_for_reconcile,
+    normalize_plain_for_reconcile,
+    should_skip_post,
+)
 from tg_atoll_bridge.media import _is_image_document, process_media, should_download_media
 from tg_atoll_bridge.models import CanonicalMedia, CanonicalPost, PreparedMedia
 from tg_atoll_bridge.ports import AtollGateway, MediaLoader, StateRepository, TelegramGateway
+from tg_atoll_bridge.store import SyncedPostRecord
 from tg_atoll_bridge.telegram import TelegramFileTooBigError
 
 log = logging.getLogger(__name__)
@@ -45,6 +51,52 @@ def _reconcile_key(published_at: str, content: str) -> tuple[int, str] | None:
     if sec is None:
         return None
     return (sec, normalize_for_reconcile(content))
+
+
+@dataclass
+class ReconcileIndex:
+    """Multi-tier index for crash-safe and cross-source reconciliation against Atoll."""
+
+    by_exact: dict[tuple[int, str], str] = field(default_factory=dict)
+    by_plain: dict[tuple[int, str], str] = field(default_factory=dict)
+    by_timestamp: dict[int, list[str]] = field(default_factory=dict)
+    total_posts: int = 0
+
+    def add(self, published_at: str, content: str, url: str) -> None:
+        if not url:
+            return
+        self.total_posts += 1
+        sec = _parse_iso_epoch_sec(published_at)
+        if sec is None:
+            return
+        exact = (sec, normalize_for_reconcile(content))
+        self.by_exact.setdefault(exact, url)
+        plain_text = normalize_plain_for_reconcile(content)
+        if plain_text:
+            self.by_plain.setdefault((sec, plain_text), url)
+        urls = self.by_timestamp.setdefault(sec, [])
+        if url not in urls:
+            urls.append(url)
+
+    def match(self, published_at: str, content: str) -> str | None:
+        sec = _parse_iso_epoch_sec(published_at)
+        if sec is None:
+            return None
+        exact = (sec, normalize_for_reconcile(content))
+        if exact in self.by_exact:
+            return self.by_exact[exact]
+        plain_text = normalize_plain_for_reconcile(content)
+        if plain_text:
+            plain_hit = self.by_plain.get((sec, plain_text))
+            if plain_hit is not None:
+                return plain_hit
+        same_sec = self.by_timestamp.get(sec)
+        if same_sec and len(same_sec) == 1:
+            return same_sec[0]
+        return None
+
+    def __len__(self) -> int:
+        return self.total_posts
 
 
 class DefaultMediaLoader:
@@ -153,11 +205,10 @@ class SyncEngine:
         if self._owns_loader:
             await self.media_loader.aclose()
 
-    async def reconcile_from_atoll(self) -> dict[tuple[int, str], str]:
+    async def reconcile_from_atoll(self) -> ReconcileIndex:
         """Build a lookup index of existing owner posts on Atoll for crash-safe backfill."""
-        index: dict[tuple[int, str], str] = {}
+        index = ReconcileIndex()
         before = ""
-        total = 0
         while True:
             page = await self.atoll.post_list(before=before, limit=100)
             posts = page.get("posts") or []
@@ -165,18 +216,21 @@ class SyncEngine:
                 url = str(p.get("url") or "")
                 pub = str(p.get("published_at") or "")
                 content = str(p.get("content") or "")
-                if not url:
-                    continue
-                total += 1
-                key = _reconcile_key(pub, content)
-                if key is not None and key not in index:
-                    index[key] = url
+                index.add(pub, content, url)
             nxt = str(page.get("next") or "")
             if not nxt or not posts:
                 break
             before = nxt
-        log.info("Loaded %d existing Atoll post(s) into reconciliation index", total)
+        log.info("Loaded %d existing Atoll post(s) into reconciliation index", len(index))
         return index
+
+    def _find_existing(self, post: CanonicalPost) -> SyncedPostRecord | None:
+        checked = [post.primary_msg_id, *(m for m in post.msg_ids if m != post.primary_msg_id)]
+        for mid in checked:
+            rec = self.store.get_synced(mid)
+            if rec is not None:
+                return rec
+        return None
 
     def _predict_prelim_notes(self, post: CanonicalPost) -> list[str]:
         fallback_url = self.config.fallback_post_url(post.primary_msg_id)
@@ -279,14 +333,29 @@ class SyncEngine:
         *,
         dry_run: bool = False,
         update_existing: bool = False,
-        reconciled_index: dict[tuple[int, str], str] | None = None,
+        reconciled_index: ReconcileIndex | dict[tuple[int, str], str] | None = None,
         estimate_media: bool = False,
     ) -> SyncResult:
         if should_skip_post(post.raw_hashtags, self.config.skip_hashtags):
             return SyncResult(status="skipped_filtered", msg_ids=post.msg_ids, detail="skip hashtag")
 
-        existing = self.store.get_synced(post.primary_msg_id)
+        existing = self._find_existing(post)
         if existing is not None and not update_existing:
+            if not dry_run:
+                missing_ids = [
+                    mid for mid in post.msg_ids if self.store.get_synced(mid) is None
+                ]
+                if missing_ids:
+                    self.store.record_synced_post(
+                        msg_ids=missing_ids,
+                        media_group_id=existing.media_group_id or post.media_group_id,
+                        atoll_url=existing.atoll_url,
+                        content_hash=existing.content_hash,
+                        media_ids=existing.media_ids,
+                        media_fingerprint=existing.media_fingerprint,
+                        source=existing.source,
+                        published_at=existing.published_at,
+                    )
             return SyncResult(
                 status="skipped_exists",
                 msg_ids=post.msg_ids,
@@ -320,17 +389,22 @@ class SyncEngine:
             )
 
         if existing is None and reconciled_index is not None:
-            key = _reconcile_key(post.published_at, prelim_body)
-            if key is not None and key in reconciled_index:
-                matched_url = reconciled_index[key]
+            if isinstance(reconciled_index, ReconcileIndex):
+                matched_url = reconciled_index.match(post.published_at, prelim_body)
+            else:
+                key = _reconcile_key(post.published_at, prelim_body)
+                matched_url = reconciled_index.get(key) if key is not None else None
+            if matched_url is not None:
                 if not dry_run:
+                    # Leave content_hash and media_fingerprint blank so plain reruns skip
+                    # via tg_msg_id while `--update-existing` can still upgrade media/text.
                     self.store.record_synced_post(
                         msg_ids=post.msg_ids,
                         media_group_id=post.media_group_id,
                         atoll_url=matched_url,
-                        content_hash=h,
+                        content_hash="",
                         media_ids=[],
-                        media_fingerprint=media_fp,
+                        media_fingerprint="",
                         source=post.source,
                         published_at=post.published_at,
                     )
@@ -483,9 +557,12 @@ class SyncEngine:
             published_at=post.published_at,
         )
         if reconciled_index is not None:
-            key = _reconcile_key(post.published_at, prelim_body)
-            if key is not None:
-                reconciled_index[key] = atoll_url
+            if isinstance(reconciled_index, ReconcileIndex):
+                reconciled_index.add(post.published_at, prelim_body, atoll_url)
+            else:
+                key = _reconcile_key(post.published_at, prelim_body)
+                if key is not None:
+                    reconciled_index[key] = atoll_url
 
         return SyncResult(
             status="created",

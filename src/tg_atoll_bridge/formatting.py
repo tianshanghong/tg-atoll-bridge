@@ -413,8 +413,25 @@ def web_html_to_markdown(
     return md, quote_url, hashtags
 
 
+_FALLBACK_NOTE_RE = re.compile(
+    r"\[(?:View original post|View full video|View image|Listen to audio|Attachment(?:\s*\([^)]*\))?|Media attachment)\]\(https?://[^)]+\)"
+)
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(https?://[^)]+\)")
+_FENCE_OPEN_RE = re.compile(r"```[A-Za-z0-9_+\-.]*\s*", re.MULTILINE)
+
+
 def normalize_for_reconcile(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()[:120]
+
+
+def normalize_plain_for_reconcile(text: str) -> str:
+    cleaned = _FALLBACK_NOTE_RE.sub(" ", text)
+    cleaned = _FENCE_OPEN_RE.sub(" ", cleaned)
+    cleaned = cleaned.replace("```", " ")
+    cleaned = _MD_LINK_RE.sub(r"\1", cleaned)
+    cleaned = re.sub(r"(?m)^>\s*", "", cleaned)
+    cleaned = re.sub(r"(\*\*|~~|\|\||[`*])", "", cleaned)
+    return re.sub(r"\s+", " ", cleaned).strip()[:120]
 
 
 def content_hash(

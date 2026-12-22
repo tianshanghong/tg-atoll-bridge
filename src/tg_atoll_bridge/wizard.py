@@ -132,6 +132,7 @@ def _render_env_file(values: dict[str, str]) -> str:
         "SKIP_HASHTAGS=#nosync,#tgonly",
         "SYNC_STICKERS=false",
         "LOG_LEVEL=INFO",
+        "AUTO_BACKFILL_ON_START=false",
         "",
     ]
     return "\n".join(lines)

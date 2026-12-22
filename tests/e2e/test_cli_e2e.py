@@ -143,6 +143,7 @@ def test_status_and_reconcile_pagination(e2e: E2EHarness, tmp_path: Path) -> Non
         "dm_reply_targets": 0,
         "last_update_id": None,
         "notifications_seeded": None,
+        "initial_backfill_done": None,
     }
 
     for idx in range(5):

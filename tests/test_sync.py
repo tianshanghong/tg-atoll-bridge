@@ -463,3 +463,112 @@ async def test_reconcile_matches_pdf_document_with_fallback_note(tmp_path: Path)
         assert len(fake_atoll.creates) == 0
 
 
+async def test_sync_album_dedupes_when_any_member_msg_id_exists(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    fake_atoll = _FakeAtoll()
+    loader = _FakeMediaLoader(_jpeg_bytes())
+
+    with Store(cfg.db_path) as store:
+        # Simulate backfill-web having recorded only message 11
+        store.record_synced_post(
+            msg_ids=[11],
+            media_group_id=None,
+            atoll_url="https://atoll.example.com/p/alb",
+            content_hash="h-web",
+            media_ids=["m1"],
+            media_fingerprint="fp1",
+            source="backfill_web",
+            published_at="2026-04-04T00:00:00Z",
+        )
+        engine = SyncEngine(cfg, store, fake_atoll, media_loader=loader)  # type: ignore[arg-type]
+
+        export_album = CanonicalPost(
+            msg_ids=[10, 11],
+            primary_msg_id=10,
+            published_at="2026-04-04T00:00:00Z",
+            markdown="Album caption",
+            media=[
+                CanonicalMedia(kind="photo", filename="10.jpg", mime_type="image/jpeg"),
+                CanonicalMedia(kind="photo", filename="11.jpg", mime_type="image/jpeg"),
+            ],
+        )
+        res = await engine.sync_post(export_album)
+        assert res.status == "skipped_exists"
+        assert res.atoll_url == "https://atoll.example.com/p/alb"
+        assert len(fake_atoll.creates) == 0
+        # Missing sibling ID 10 is automatically backfilled into the same Atoll URL
+        assert store.lookup_atoll_url(10) == "https://atoll.example.com/p/alb"
+        assert store.lookup_atoll_url(11) == "https://atoll.example.com/p/alb"
+
+
+async def test_reconcile_cross_source_plain_text_and_unique_timestamp(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    fake_atoll = _FakeAtoll()
+    fake_atoll.posts_by_page = [
+        # Code block without language (from web HTML)
+        {
+            "url": "https://atoll.example.com/p/code",
+            "published_at": "2026-04-05T00:00:00Z",
+            "content": "```\nprint(1)\n```",
+        },
+        # Unsupported media fallback link (from web)
+        {
+            "url": "https://atoll.example.com/p/media-fb",
+            "published_at": "2026-04-05T00:01:00Z",
+            "content": "[View original post](https://notes.example.com/posts/12)",
+        },
+        # Two distinct posts at the exact same second -> unique-second fallback MUST NOT match
+        {
+            "url": "https://atoll.example.com/p/dup-a",
+            "published_at": "2026-04-05T00:02:00Z",
+            "content": "First distinct post",
+        },
+        {
+            "url": "https://atoll.example.com/p/dup-b",
+            "published_at": "2026-04-05T00:02:00Z",
+            "content": "Second distinct post",
+        },
+    ]
+    loader = _FakeMediaLoader(None)
+
+    with Store(cfg.db_path) as store:
+        engine = SyncEngine(cfg, store, fake_atoll, media_loader=loader)  # type: ignore[arg-type]
+        index = await engine.reconcile_from_atoll()
+        assert len(index) == 4
+
+        # Export code block includes language tag `python` -> plain-text match succeeds
+        code_post = CanonicalPost(
+            msg_ids=[10],
+            primary_msg_id=10,
+            published_at="2026-04-05T00:00:00Z",
+            markdown="```python\nprint(1)\n```",
+        )
+        r_code = await engine.sync_post(code_post, reconciled_index=index)
+        assert r_code.status == "reconciled"
+        assert r_code.atoll_url == "https://atoll.example.com/p/code"
+
+        # Export media-only post has empty text, web had fallback link -> unique-second match succeeds
+        media_post = CanonicalPost(
+            msg_ids=[12],
+            primary_msg_id=12,
+            published_at="2026-04-05T00:01:00Z",
+            markdown="",
+            media=[CanonicalMedia(kind="photo", filename="12.jpg", mime_type="image/jpeg")],
+        )
+        r_media = await engine.sync_post(media_post, reconciled_index=index)
+        assert r_media.status == "reconciled"
+        assert r_media.atoll_url == "https://atoll.example.com/p/media-fb"
+
+        # Unrelated 3rd post sharing timestamp with 2 distinct posts -> MUST NOT falsely match
+        third = CanonicalPost(
+            msg_ids=[13],
+            primary_msg_id=13,
+            published_at="2026-04-05T00:02:00Z",
+            markdown="Third unrelated post",
+        )
+        r_third = await engine.sync_post(third, reconciled_index=index)
+        assert r_third.status == "created"
+        assert len(fake_atoll.creates) == 1
+
+
+

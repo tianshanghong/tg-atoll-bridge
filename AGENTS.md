@@ -44,4 +44,5 @@ uv run tg-atoll-bridge --help
 4. **Crash-safe offset watermarks**: Never advance `last_update_id` past transient 5xx/network errors or unflushed `AlbumDebouncer` items; advance past permanent 4xx errors to avoid poison-pill deadlocks.
 5. **Strict owner DM check**: Silently ignore private messages from anyone whose `from.id != OWNER_TELEGRAM_USER_ID`.
 6. **Zero inbound ports**: Long polling only; keep `docker-compose.example.yml` hardened (`cap_drop: [ALL]`, `read_only: true`, `no-new-privileges:true`, egress network only).
-7. **Privacy**: Never commit `.env`, `*.db`, `result.json`, personal domains, tokens, or real user IDs.
+7. **Startup backfill barrier & cross-source idempotency**: `AUTO_BACKFILL_ON_START=web` runs serially before live polling starts, skips permanently once `initial_backfill_done` is set, responds to `SIGTERM` between items/delays, and uses multi-tier `ReconcileIndex` (exact → plain text → unique timestamp) with blank hash/fingerprint on reconciled rows so `--update-existing` can upgrade media.
+8. **Privacy**: Never commit `.env`, `*.db`, `result.json`, personal domains, tokens, or real user IDs.

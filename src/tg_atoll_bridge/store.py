@@ -270,4 +270,5 @@ class Store:
             "dm_reply_targets": reply_targets,
             "last_update_id": self.get_state("last_update_id"),
             "notifications_seeded": self.get_state("notifications_seeded"),
+            "initial_backfill_done": self.get_state("initial_backfill_done"),
         }
