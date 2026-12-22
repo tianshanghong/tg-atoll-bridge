@@ -1,0 +1,213 @@
+import io
+import json
+from pathlib import Path
+
+import httpx
+import respx
+from PIL import Image
+
+from tg_atoll_bridge.atoll import AtollClient
+from tg_atoll_bridge.config import Config
+from tg_atoll_bridge.models import CanonicalMedia, CanonicalPost
+from tg_atoll_bridge.store import Store
+from tg_atoll_bridge.sync import SyncEngine
+from tg_atoll_bridge.telegram import TelegramClient
+
+
+def _cfg(tmp_path: Path) -> Config:
+    return Config(
+        atoll_base_url="https://atoll.example.com",
+        atoll_token="secret-token",
+        telegram_bot_token="123:abc",
+        telegram_channel_username="my_channel",
+        telegram_channel_id=-100123456,
+        owner_telegram_user_id=99999,
+        public_mirror_base_url="https://notes.example.com",
+        data_dir=tmp_path,
+    )
+
+
+def _jpeg_bytes() -> bytes:
+    img = Image.new("RGB", (600, 400), color=(40, 80, 120))
+    buf = io.BytesIO()
+    img.save(buf, format="JPEG")
+    return buf.getvalue()
+
+
+@respx.mock
+async def test_sync_create_skip_update_and_reply(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    create_calls: list[dict] = []
+    update_calls: list[dict] = []
+
+    def _create_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        create_calls.append(body)
+        return httpx.Response(200, json={"url": f"https://atoll.example.com/p/{len(create_calls)}"})
+
+    def _update_handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        update_calls.append(body)
+        return httpx.Response(200, json={"url": body["url"]})
+
+    respx.post("https://atoll.example.com/api/post_create").mock(side_effect=_create_handler)
+    respx.post("https://atoll.example.com/api/post_update").mock(side_effect=_update_handler)
+
+    with Store(cfg.db_path) as store:
+        async with AtollClient(cfg.atoll_base_url, cfg.atoll_token) as atoll:
+            engine = SyncEngine(cfg, store, atoll)
+
+            parent = CanonicalPost(
+                msg_ids=[1],
+                primary_msg_id=1,
+                published_at="2026-01-01T10:00:00Z",
+                markdown="Parent post",
+                quote_url="https://external.example/article",
+            )
+            r1 = await engine.sync_post(parent)
+            assert r1.status == "created"
+            assert r1.atoll_url == "https://atoll.example.com/p/1"
+            assert "assisted" not in create_calls[0]
+            assert create_calls[0]["refs"] == [{"rel": "quote", "url": "https://external.example/article"}]
+
+            # Idempotent repeat skips
+            r1_dup = await engine.sync_post(parent)
+            assert r1_dup.status == "skipped_exists"
+            assert len(create_calls) == 1
+
+            # Edit triggers post_update
+            edited = CanonicalPost(
+                msg_ids=[1],
+                primary_msg_id=1,
+                published_at="2026-01-01T10:00:00Z",
+                markdown="Parent post edited",
+                quote_url="https://external.example/article",
+            )
+            r1_upd = await engine.sync_post(edited, update_existing=True)
+            assert r1_upd.status == "updated"
+            assert update_calls[0]["url"] == "https://atoll.example.com/p/1"
+
+            # Reply resolves synced parent URL
+            child = CanonicalPost(
+                msg_ids=[2],
+                primary_msg_id=2,
+                published_at="2026-01-01T11:00:00Z",
+                markdown="Follow-up",
+                reply_to_msg_id=1,
+            )
+            r2 = await engine.sync_post(child)
+            assert r2.status == "created"
+            assert create_calls[1]["refs"] == [{"rel": "reply", "url": "https://atoll.example.com/p/1"}]
+
+            # Reply to unsynced parent falls back to public mirror URL
+            orphan = CanonicalPost(
+                msg_ids=[5],
+                primary_msg_id=5,
+                published_at="2026-01-01T12:00:00Z",
+                markdown="Orphan reply",
+                reply_to_msg_id=404,
+            )
+            r3 = await engine.sync_post(orphan)
+            assert r3.status == "created"
+            assert create_calls[2]["refs"] == [{"rel": "reply", "url": "https://notes.example.com/posts/404"}]
+
+
+@respx.mock
+async def test_sync_reconcile_and_dry_run(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    respx.post("https://atoll.example.com/api/post_list").mock(
+        return_value=httpx.Response(
+            200,
+            json={
+                "posts": [
+                    {
+                        "url": "https://atoll.example.com/p/existing",
+                        "published_at": "2026-02-01T00:00:00Z",
+                        "content": "Already imported",
+                    }
+                ],
+                "next": "",
+            },
+        )
+    )
+    create_route = respx.post("https://atoll.example.com/api/post_create").mock(
+        return_value=httpx.Response(200, json={"url": "https://atoll.example.com/p/new"})
+    )
+
+    with Store(cfg.db_path) as store:
+        async with AtollClient(cfg.atoll_base_url, cfg.atoll_token) as atoll:
+            engine = SyncEngine(cfg, store, atoll)
+            index = await engine.reconcile_from_atoll()
+
+            post = CanonicalPost(
+                msg_ids=[20],
+                primary_msg_id=20,
+                published_at="2026-02-01T00:00:00Z",
+                markdown="Already imported",
+            )
+            res = await engine.sync_post(post, reconciled_index=index)
+            assert res.status == "reconciled"
+            assert res.atoll_url == "https://atoll.example.com/p/existing"
+            assert store.lookup_atoll_url(20) == "https://atoll.example.com/p/existing"
+            assert not create_route.called
+
+            new_post = CanonicalPost(
+                msg_ids=[21],
+                primary_msg_id=21,
+                published_at="2026-02-02T00:00:00Z",
+                markdown="Brand new",
+            )
+            dry = await engine.sync_post(new_post, dry_run=True, reconciled_index=index)
+            assert dry.status == "dry_run"
+            assert store.lookup_atoll_url(21) is None
+            assert not create_route.called
+
+
+@respx.mock
+async def test_sync_file_too_big_fallback(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    respx.post("https://api.telegram.org/bot123:abc/getFile").mock(
+        side_effect=[
+            httpx.Response(200, json={"ok": False, "error_code": 400, "description": "Bad Request: file is too big"}),
+            httpx.Response(200, json={"ok": True, "result": {"file_path": "thumbs/t1.jpg"}}),
+        ]
+    )
+    respx.get("https://api.telegram.org/file/bot123:abc/thumbs/t1.jpg").mock(
+        return_value=httpx.Response(200, content=_jpeg_bytes())
+    )
+    respx.post("https://atoll.example.com/api/upload").mock(
+        return_value=httpx.Response(200, json={"id": "media123"})
+    )
+    captured: list[dict] = []
+
+    def _create_handler(request: httpx.Request) -> httpx.Response:
+        captured.append(json.loads(request.content))
+        return httpx.Response(200, json={"url": "https://atoll.example.com/p/v1"})
+
+    respx.post("https://atoll.example.com/api/post_create").mock(side_effect=_create_handler)
+
+    with Store(cfg.db_path) as store:
+        async with (
+            AtollClient(cfg.atoll_base_url, cfg.atoll_token) as atoll,
+            TelegramClient("123:abc") as tg,
+        ):
+            engine = SyncEngine(cfg, store, atoll, telegram=tg)
+            post = CanonicalPost(
+                msg_ids=[30],
+                primary_msg_id=30,
+                published_at="2026-03-01T00:00:00Z",
+                markdown="Big clip",
+                media=[
+                    CanonicalMedia(
+                        kind="video",
+                        filename="big.mp4",
+                        mime_type="video/mp4",
+                        telegram_file_id="vid_big",
+                        thumb_telegram_file_id="thumb_1",
+                    )
+                ],
+            )
+            res = await engine.sync_post(post)
+            assert res.status == "created"
+            assert captured[0]["media"] == ["media123"]
+            assert "[View full video](https://notes.example.com/posts/30)" in captured[0]["content"]

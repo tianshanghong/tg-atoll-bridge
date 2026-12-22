@@ -1,0 +1,47 @@
+from pathlib import Path
+
+from tg_atoll_bridge.store import Store
+
+
+def test_album_mapping_and_lookup(tmp_path: Path) -> None:
+    with Store(tmp_path / "bridge.db") as store:
+        store.record_synced_post(
+            msg_ids=[10, 11, 12],
+            media_group_id="grp-1",
+            atoll_url="https://atoll.example.com/p/abc",
+            content_hash="hash1",
+            media_ids=["m1", "m2", "m3"],
+            source="live",
+            published_at="2026-01-01T00:00:00Z",
+        )
+        assert store.lookup_atoll_url(10) == "https://atoll.example.com/p/abc"
+        assert store.lookup_atoll_url(12) == "https://atoll.example.com/p/abc"
+        assert store.lookup_atoll_url(99) is None
+        assert len(store.find_by_atoll_url("https://atoll.example.com/p/abc")) == 3
+        stats = store.stats()
+        assert stats["synced_message_ids"] == 3
+        assert stats["synced_atoll_posts"] == 1
+
+
+def test_state_notifications_and_dm_reply_map(tmp_path: Path) -> None:
+    with Store(tmp_path / "bridge.db") as store:
+        assert store.get_state("last_update_id") is None
+        store.set_state("last_update_id", "42")
+        assert store.get_state("last_update_id") == "42"
+
+        # Reaction notifications share ID and bump created_at when someone new reacts
+        assert not store.is_notified(7, "2026-01-01T00:00:00Z")
+        store.record_notified(7, "2026-01-01T00:00:00Z", 1001)
+        assert store.is_notified(7, "2026-01-01T00:00:00Z")
+        assert not store.is_notified(7, "2026-01-02T00:00:00Z")
+
+        store.record_dm_reply_target(
+            tg_dm_msg_id=1001,
+            target_atoll_url="https://alice.example/p/9",
+            actor_domain="alice.example",
+            kind="reply",
+        )
+        target = store.lookup_dm_reply_target(1001)
+        assert target is not None
+        assert target.target_atoll_url == "https://alice.example/p/9"
+        assert target.actor_domain == "alice.example"
