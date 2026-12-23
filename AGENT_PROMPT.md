@@ -19,10 +19,10 @@ Follow these rules strictly:
 2. Secret hygiene:
    - NEVER ask me to paste API tokens in plain logs/commits, and never print, echo, or commit `.env` or `bridge.db`.
    - Guide me to create a Telegram bot via @BotFather (add it as channel admin), generate a dedicated revocable Atoll token, and send `/start` once to the bot if DM notifications are enabled.
-   - Generate `.env` with `chmod 600` (using `tg-atoll-bridge init` or `.env.example`), keeping secrets out of shell history and git.
+   - Generate `.env` with `chmod 600` (using `uv tool install git+https://github.com/tianshanghong/tg-atoll-bridge && tg-atoll-bridge init`, or `docker run --rm -it -u "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/tianshanghong/tg-atoll-bridge:latest init --docker`), keeping secrets out of shell history and git.
 3. Verify step-by-step:
-   - Run `tg-atoll-bridge check` (confirms ffmpeg, SQLite, Atoll API, and Telegram Bot API).
-   - If backfilling, run `tg-atoll-bridge backfill-web --dry-run --limit 10` first, then show me the summary before running `--limit 5` or full backfill.
+   - Run `tg-atoll-bridge check` (or `docker compose run --rm tg-atoll-bridge check`) to confirm ffmpeg, SQLite, Atoll API, and Telegram Bot API.
+   - If backfilling, run `backfill-web --dry-run --limit 10` first, then show me the summary before running `--limit 5` or full backfill (for GitOps/Docker deployments, `AUTO_BACKFILL_ON_START=web` is also available to run one-time idempotent backfill before live polling).
    - For Docker, use the hardened `docker-compose.example.yml` (`cap_drop: [ALL]`, `read_only: true`, `tmpfs: [/tmp]`, `no-new-privileges:true`, egress-only network, zero published ports) and remind me to pin the image by `@sha256` digest in production.
 4. Confirm live status by running `tg-atoll-bridge status` (and asking me to send `/status` to the bot if DM mode is enabled).
 ```
@@ -44,10 +44,10 @@ Follow these rules strictly:
 2. 密钥安全：
    - 绝不打印、回显或提交 `.env` 和 `bridge.db`。
    - 指导我在 `@BotFather` 创建 Bot（拉进频道设为管理员）、在 Atoll 设置页生成一个独立可吊销的 Token；如果开启私聊通知，提醒我先给 Bot 发一次 `/start`。
-   - 用 `tg-atoll-bridge init`（或基于 `.env.example`）生成权限为 `chmod 600` 的 `.env`。
+   - 用 `uv tool install git+https://github.com/tianshanghong/tg-atoll-bridge && tg-atoll-bridge init`（或 `docker run --rm -it -u "$(id -u):$(id -g)" -v "$PWD:/work" -w /work ghcr.io/tianshanghong/tg-atoll-bridge:latest init --docker`）生成权限为 `chmod 600` 的 `.env`。
 3. 分步验证：
-   - 先运行 `tg-atoll-bridge check`，确认 `ffmpeg`、SQLite、Atoll API、Telegram Bot API 全部通过。
-   - 如果迁移历史，先跑 `tg-atoll-bridge backfill-web --dry-run --limit 10` 给我看预览，确认后再跑 `--limit 5` 或全量回填。
+   - 先运行 `tg-atoll-bridge check`（Docker 下为 `docker compose run --rm tg-atoll-bridge check`），确认 `ffmpeg`、SQLite、Atoll API、Telegram Bot API 全部通过。
+   - 如果迁移历史，先跑 `backfill-web --dry-run --limit 10` 给我看预览，确认后再跑 `--limit 5` 或全量回填（Docker/GitOps 也可设置 `AUTO_BACKFILL_ON_START=web` 在首次轮询前自动幂等回填）。
    - 如果用 Docker，沿用 `docker-compose.example.yml` 的加固策略（`cap_drop: [ALL]`、`read_only: true`、`tmpfs: [/tmp]`、`no-new-privileges:true`、仅 `egress` 网络、零端口暴露），并提醒生产环境固定 `@sha256` digest。
 4. 最后运行 `tg-atoll-bridge status` 确认状态（开启私聊时让我给 Bot 发 `/status` 验证）。
 ```

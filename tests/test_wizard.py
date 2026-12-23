@@ -133,6 +133,9 @@ def test_wizard_docker_mode_sets_data_dir_and_writes_hardened_compose(tmp_path: 
     assert "ports:" not in compose
 
     output_text = "\n".join(lines)
+    assert "docker compose run --rm tg-atoll-bridge check" in output_text
+    assert "docker compose run --rm tg-atoll-bridge backfill-web --dry-run --limit 10" in output_text
+    assert "docker compose run --rm tg-atoll-bridge backfill-web" in output_text
     assert "docker compose up -d" in output_text
 
 

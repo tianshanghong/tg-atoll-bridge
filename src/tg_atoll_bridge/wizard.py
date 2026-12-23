@@ -224,13 +224,16 @@ def run_init_wizard(
         target_compose.write_text(compose_text, encoding="utf-8")
         output_fn(f"Wrote hardened {target_compose} (pin image by @sha256 digest in production).")
 
-    env_flag = "" if output_path == Path(".env") else f" --env-file {output_path}"
     output_fn("\nNext steps:")
-    output_fn(f"  1. Verify connectivity:  tg-atoll-bridge check{env_flag}")
-    output_fn(f"  2. Preview backfill:     tg-atoll-bridge backfill-web --dry-run --limit 10{env_flag}")
-    output_fn(f"  3. Import history:       tg-atoll-bridge backfill-web{env_flag}")
     if docker_mode:
+        output_fn("  1. Verify connectivity:  docker compose run --rm tg-atoll-bridge check")
+        output_fn("  2. Preview backfill:     docker compose run --rm tg-atoll-bridge backfill-web --dry-run --limit 10")
+        output_fn("  3. Import history:       docker compose run --rm tg-atoll-bridge backfill-web")
         output_fn("  4. Start live bridge:    docker compose up -d")
     else:
+        env_flag = "" if output_path == Path(".env") else f" --env-file {output_path}"
+        output_fn(f"  1. Verify connectivity:  tg-atoll-bridge check{env_flag}")
+        output_fn(f"  2. Preview backfill:     tg-atoll-bridge backfill-web --dry-run --limit 10{env_flag}")
+        output_fn(f"  3. Import history:       tg-atoll-bridge backfill-web{env_flag}")
         output_fn(f"  4. Start live bridge:    tg-atoll-bridge run{env_flag}")
     return 0
