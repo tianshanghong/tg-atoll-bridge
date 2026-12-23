@@ -1,12 +1,14 @@
 from __future__ import annotations
 
 import logging
+import re
 from typing import Any
 
 from tg_atoll_bridge.ports import AtollGateway, StateRepository, TelegramGateway
 
 log = logging.getLogger(__name__)
 
+_MD_LINK_RE = re.compile(r"\[([^\]]+)\]\(https?://[^)]+\)")
 _REPLYABLE_KINDS = {"reply", "quote", "mention", "outside_mention"}
 
 _KIND_LABELS = {
@@ -47,6 +49,26 @@ def _extract_reply_target_url(notification: dict[str, Any]) -> str | None:
     return None
 
 
+def _excerpt(raw: object, max_len: int, *, single_line: bool = False) -> str:
+    text = _MD_LINK_RE.sub(r"\1", str(raw or ""))
+    text = re.sub(r"\s+", " ", text).strip() if single_line else text.strip()
+    if len(text) > max_len:
+        return text[: max_len - 1].rstrip() + "…"
+    return text
+
+
+def _format_reactor(reactor: dict[str, Any]) -> str:
+    person = reactor.get("person") if isinstance(reactor.get("person"), dict) else reactor
+    domain = str(person.get("domain") or "").strip()
+    name = str(person.get("name") or "").strip()
+    emoji = str(reactor.get("emoji") or "").strip()
+    who = f"@{domain}" if domain else (name or "?")
+    label = f"{emoji} {who}" if emoji else who
+    if reactor.get("private"):
+        label = f"{label} (private)"
+    return label
+
+
 def format_notification_dm(notification: dict[str, Any]) -> tuple[str, str | None]:
     kind = str(notification.get("kind") or "event")
     header = _KIND_LABELS.get(kind, f"🔔 {kind}")
@@ -55,15 +77,15 @@ def format_notification_dm(notification: dict[str, Any]) -> tuple[str, str | Non
     lines = [f"{header} from {actor}"]
 
     if kind == "reaction":
-        reactors = notification.get("reactors") or []
+        reactors = [r for r in (notification.get("reactors") or []) if isinstance(r, dict)]
         if reactors:
-            summary = ", ".join(
-                f"{r.get('emoji', '')} @{r.get('domain', '?')}" for r in reactors[:6]
-            )
-            lines.append(summary)
+            parts = [_format_reactor(r) for r in reactors[:6]]
+            if len(reactors) > 6:
+                parts.append(f"+{len(reactors) - 6} more")
+            lines.append(", ".join(parts))
         target = notification.get("target")
         if isinstance(target, dict) and target.get("url"):
-            excerpt = str(target.get("content") or "").strip().replace("\n", " ")[:120]
+            excerpt = _excerpt(target.get("content"), 120, single_line=True)
             if excerpt:
                 lines.append(f"On: {excerpt}")
             lines.append(str(target["url"]))
@@ -74,7 +96,7 @@ def format_notification_dm(notification: dict[str, Any]) -> tuple[str, str | Non
     else:
         post = notification.get("post")
         if isinstance(post, dict):
-            excerpt = str(post.get("content") or "").strip()[:500]
+            excerpt = _excerpt(post.get("content"), 500)
             if excerpt:
                 lines.append("")
                 lines.append(excerpt)
@@ -84,9 +106,19 @@ def format_notification_dm(notification: dict[str, Any]) -> tuple[str, str | Non
         elif notification.get("url"):
             lines.append(str(notification["url"]))
 
+        if kind == "outside_mention":
+            target = notification.get("target")
+            if isinstance(target, dict) and target.get("url"):
+                lines.append(f"On: {target['url']}")
+
         group = notification.get("group")
-        if isinstance(group, dict) and group.get("name"):
-            lines.append(f"Group: {group['name']}")
+        if isinstance(group, dict):
+            gname = str(group.get("name") or "").strip()
+            gurl = str(group.get("url") or "").strip()
+            if gname and gurl:
+                lines.append(f"Group: {gname} ({gurl})")
+            elif gname or gurl:
+                lines.append(f"Group: {gname or gurl}")
 
     target_url = _extract_reply_target_url(notification)
     if target_url:

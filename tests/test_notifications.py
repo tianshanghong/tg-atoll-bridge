@@ -65,7 +65,7 @@ def test_format_notification_dm_covers_all_kinds() -> None:
             "target": {"url": "https://atoll.example.com/p/1", "content": "Target"},
         }
     )
-    assert "Reaction" in react_txt and "🔥" in react_txt and react_url is None
+    assert "Reaction" in react_txt and "🔥 @d.example" in react_txt and react_url is None
 
     follow_txt, follow_url = format_notification_dm({"kind": "follow", "actor": {"domain": "e.example"}})
     assert "New follower" in follow_txt and follow_url is None
@@ -79,6 +79,63 @@ def test_format_notification_dm_covers_all_kinds() -> None:
         {"kind": "moved", "actor": {"domain": "old.example"}, "moved_to": "new.example"}
     )
     assert "new.example" in moved_txt and moved_url is None
+
+
+def test_format_notification_dm_nested_reactors_private_overflow_excerpt_and_group_url() -> None:
+    long_content = (
+        "Intro text " * 7
+        + "check out [example/tg-atoll-bridge](https://github.com/example/tg-atoll-bridge) for more details"
+    )
+    react_txt, react_url = format_notification_dm(
+        {
+            "kind": "reaction",
+            "actor": {"name": "Alice", "domain": "alice.example"},
+            "reactors": [
+                {"emoji": "👍", "person": {"name": "Alice", "domain": "alice.example"}},
+                {"emoji": "❤️", "person": {"name": "Bob", "domain": "bob.example"}, "private": True},
+                {"emoji": "🎉", "person": {"domain": "c.example"}},
+                {"emoji": "🔥", "person": {"name": "Dan"}},
+                {"emoji": "✨", "person": {"domain": "e.example"}},
+                {"emoji": "👏", "person": {"domain": "f.example"}},
+                {"emoji": "💯", "person": {"domain": "g.example"}},
+            ],
+            "target": {"url": "https://atoll.example.com/p/42", "content": long_content},
+        }
+    )
+    assert react_url is None
+    assert "👍 @alice.example" in react_txt
+    assert "@?" not in react_txt
+    assert "❤️ @bob.example (private)" in react_txt
+    assert "🔥 Dan" in react_txt
+    assert "+1 more" in react_txt
+    on_line = next(line for line in react_txt.splitlines() if line.startswith("On: "))
+    assert "https://github.com/example/tg-atoll-bridge" not in on_line
+    assert "example/tg-atoll-bridge" in on_line
+    assert on_line.endswith("…")
+    assert len(on_line.removeprefix("On: ")) <= 120
+
+    # Remote group notification with empty name falls back to group URL.
+    group_txt, group_url = format_notification_dm(
+        {
+            "kind": "invite",
+            "actor": {"domain": "owner.example"},
+            "group": {"url": "https://owner.example/groups/builders", "name": ""},
+        }
+    )
+    assert group_url is None
+    assert "Group: https://owner.example/groups/builders" in group_txt
+
+    # Outside mention includes target post URL when present.
+    out_txt, out_url = format_notification_dm(
+        {
+            "kind": "outside_mention",
+            "actor": {"domain": "blog.example"},
+            "url": "https://blog.example/post",
+            "target": {"url": "https://atoll.example.com/p/7"},
+        }
+    )
+    assert out_url == "https://blog.example/post"
+    assert "On: https://atoll.example.com/p/7" in out_txt
 
 
 async def test_notification_relay_seed_renotify_and_register_targets(tmp_path: Path) -> None:
@@ -96,7 +153,7 @@ async def test_notification_relay_seed_renotify_and_register_targets(tmp_path: P
                 "id": 10,
                 "kind": "reaction",
                 "actor": {"domain": "bob.example"},
-                "reactors": [{"domain": "bob.example", "emoji": "👍"}],
+                "reactors": [{"person": {"domain": "bob.example"}, "emoji": "👍"}],
                 "target": {"url": "https://atoll.example.com/p/1", "content": "Note"},
                 "created_at": "2026-01-02T00:01:00Z",
             },
@@ -106,7 +163,10 @@ async def test_notification_relay_seed_renotify_and_register_targets(tmp_path: P
                 "id": 10,
                 "kind": "reaction",
                 "actor": {"domain": "bob.example"},
-                "reactors": [{"domain": "bob.example", "emoji": "👍"}, {"domain": "cat.example", "emoji": "❤️"}],
+                "reactors": [
+                    {"person": {"domain": "bob.example"}, "emoji": "👍"},
+                    {"person": {"domain": "cat.example"}, "emoji": "❤️"},
+                ],
                 "target": {"url": "https://atoll.example.com/p/1", "content": "Note"},
                 "created_at": "2026-01-03T00:00:00Z",
             }
@@ -122,7 +182,7 @@ async def test_notification_relay_seed_renotify_and_register_targets(tmp_path: P
 
         assert await relay.poll_once() == 2
         assert tg.sent[0][0] == 777 and "alice.example" in tg.sent[0][1]
-        assert tg.sent[1][0] == 777 and "bob.example" in tg.sent[1][1]
+        assert tg.sent[1][0] == 777 and "👍 @bob.example" in tg.sent[1][1]
         # DM 801 corresponds to reply notification (index 0, oldest first)
         target = store.lookup_dm_reply_target(801)
         assert target is not None and target.target_atoll_url == "https://alice.example/p/9"
@@ -131,4 +191,4 @@ async def test_notification_relay_seed_renotify_and_register_targets(tmp_path: P
 
         # Same reaction ID with newer created_at re-notifies
         assert await relay.poll_once() == 1
-        assert "cat.example" in tg.sent[2][1]
+        assert "❤️ @cat.example" in tg.sent[2][1]

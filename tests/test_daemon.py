@@ -147,7 +147,7 @@ async def test_daemon_notifications_seed_reply_and_ignore_stranger(tmp_path: Pat
                     "id": 10,
                     "kind": "reaction",
                     "actor": {"domain": "bob.example", "name": "Bob"},
-                    "reactors": [{"domain": "bob.example", "emoji": "🔥"}],
+                    "reactors": [{"person": {"domain": "bob.example", "name": "Bob"}, "emoji": "🔥"}],
                     "target": {"url": "https://atoll.example.com/p/1", "content": "My note"},
                     "created_at": "2026-01-03T00:00:00Z",
                 }
