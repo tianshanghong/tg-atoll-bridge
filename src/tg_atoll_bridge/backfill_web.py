@@ -205,6 +205,9 @@ def parse_web_page(
     posts: list[CanonicalPost] = []
 
     for block in soup.select(".tgme_widget_message[data-post]"):
+        classes = block.get("class") or []
+        if "service_message" in classes:
+            continue
         data_post = str(block.get("data-post") or "")
         if "/" not in data_post:
             continue

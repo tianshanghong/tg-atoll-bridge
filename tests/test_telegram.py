@@ -239,3 +239,66 @@ def test_merge_album_posts_preserves_quote_and_forward_refs() -> None:
         ("https://t.me/my_channel/10", 10),
         ("https://t.me/my_channel/11", 11),
     ]
+
+
+async def test_bot_token_redaction_in_errors_and_logging() -> None:
+    import logging
+
+    import httpx
+    import pytest
+    import respx
+
+    from tg_atoll_bridge.cli import _setup_logging
+    from tg_atoll_bridge.telegram import TelegramClient, TelegramError, redact_bot_token
+
+    token = "123456:ABCdef-99_xyz"
+    assert (
+        redact_bot_token(f"https://api.telegram.org/bot{token}/getMe")
+        == "https://api.telegram.org/bot<REDACTED>/getMe"
+    )
+    assert (
+        redact_bot_token(f"https://api.telegram.org/file/bot{token}/photos/a.jpg")
+        == "https://api.telegram.org/file/bot<REDACTED>/photos/a.jpg"
+    )
+
+    with respx.mock:
+        respx.post(f"https://api.telegram.org/bot{token}/getMe").mock(
+            side_effect=httpx.ConnectError(
+                f"Failed to connect to https://api.telegram.org/bot{token}/getMe"
+            )
+        )
+        respx.get(f"https://api.telegram.org/file/bot{token}/photos/a.jpg").mock(
+            return_value=httpx.Response(500)
+        )
+        async with TelegramClient(token) as client:
+            with pytest.raises(TelegramError) as exc_call:
+                await client.get_me()
+            assert token not in str(exc_call.value)
+            assert "<REDACTED>" in str(exc_call.value)
+
+            with pytest.raises(TelegramError) as exc_dl:
+                await client.download_file("photos/a.jpg")
+            assert token not in str(exc_dl.value)
+            assert "<REDACTED>" in str(exc_dl.value)
+
+    _setup_logging("INFO")
+    assert logging.getLogger("httpx").level >= logging.WARNING
+    assert logging.getLogger("httpcore").level >= logging.WARNING
+
+    root = logging.getLogger()
+    record = logging.LogRecord(
+        name="test.redact",
+        level=logging.ERROR,
+        pathname=__file__,
+        lineno=1,
+        msg="Request failed for https://api.telegram.org/bot%s/getMe",
+        args=(token,),
+        exc_info=None,
+    )
+    filters = [f for h in root.handlers for f in h.filters]
+    assert filters, "expected redacting filter attached to root handlers"
+    for flt in filters:
+        flt.filter(record)
+    rendered = record.getMessage()
+    assert token not in rendered
+    assert "<REDACTED>" in rendered

@@ -170,3 +170,24 @@ def test_parse_web_page_internal_links_forward_url_video_thumb_and_poll() -> Non
 
     assert p22.markdown == "**Poll:** Favorite?\n\n- Cats\n- Dogs"
 
+
+def test_parse_web_page_skips_service_messages() -> None:
+    html = """
+<html><body>
+<div class="tgme_widget_message text_not_supported_wrap service_message js-widget_message" data-post="my_channel/5">
+  <div class="tgme_widget_message_text js-message_text">Channel name was changed to «Foo»</div>
+  <div class="tgme_widget_message_footer">
+    <time datetime="2026-01-01T00:00:00+00:00"></time>
+  </div>
+</div>
+<div class="tgme_widget_message text_not_supported_wrap js-widget_message" data-post="my_channel/6">
+  <div class="tgme_widget_message_text js-message_text">Real post</div>
+  <div class="tgme_widget_message_footer">
+    <time datetime="2026-01-01T00:01:00+00:00"></time>
+  </div>
+</div>
+</body></html>
+"""
+    posts = parse_web_page(html, "my_channel")
+    assert [p.primary_msg_id for p in posts] == [6]
+

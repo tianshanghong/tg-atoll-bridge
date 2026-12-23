@@ -17,8 +17,21 @@ from tg_atoll_bridge.media import ffmpeg_available
 from tg_atoll_bridge.models import CanonicalPost
 from tg_atoll_bridge.store import Store
 from tg_atoll_bridge.sync import SyncEngine
-from tg_atoll_bridge.telegram import TelegramClient
+from tg_atoll_bridge.telegram import TelegramClient, redact_bot_token
 from tg_atoll_bridge.wizard import run_init_wizard
+
+
+class _BotTokenRedactingFilter(logging.Filter):
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+        except Exception:
+            rendered = str(record.msg)
+        redacted = redact_bot_token(rendered)
+        if redacted != rendered:
+            record.msg = redacted
+            record.args = ()
+        return True
 
 
 def _setup_logging(level: str) -> None:
@@ -26,6 +39,13 @@ def _setup_logging(level: str) -> None:
         level=getattr(logging, level.upper(), logging.INFO),
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
+    # httpx/httpcore log full request URLs at INFO level, which exposes Telegram bot tokens.
+    logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    root = logging.getLogger()
+    for handler in root.handlers:
+        if not any(isinstance(f, _BotTokenRedactingFilter) for f in handler.filters):
+            handler.addFilter(_BotTokenRedactingFilter())
 
 
 async def _cmd_check(env_file: Path) -> int:

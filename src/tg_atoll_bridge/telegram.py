@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from datetime import UTC, datetime
 from typing import Any
 
@@ -17,6 +18,11 @@ from tg_atoll_bridge.models import CanonicalMedia, CanonicalPost
 log = logging.getLogger(__name__)
 
 _MAX_ATOLL_MEDIA = 20
+_BOT_TOKEN_PATH_RE = re.compile(r"(?i)(/bot)\d+:[A-Za-z0-9_-]+")
+
+
+def redact_bot_token(text: str) -> str:
+    return _BOT_TOKEN_PATH_RE.sub(r"\1<REDACTED>", text)
 
 
 class TelegramError(RuntimeError):
@@ -56,7 +62,7 @@ class TelegramClient:
         try:
             resp = await self._client.post(url, json=json_body or {})
         except httpx.HTTPError as exc:
-            raise TelegramError(f"Telegram API {method} failed: {exc}") from exc
+            raise TelegramError(f"Telegram API {method} failed: {redact_bot_token(str(exc))}") from exc
 
         try:
             payload = resp.json()
@@ -103,7 +109,9 @@ class TelegramClient:
             resp.raise_for_status()
             return resp.content
         except httpx.HTTPError as exc:
-            raise TelegramError(f"Failed downloading Telegram file {file_path}: {exc}") from exc
+            raise TelegramError(
+                f"Failed downloading Telegram file {file_path}: {redact_bot_token(str(exc))}"
+            ) from exc
 
     async def send_message(
         self,
