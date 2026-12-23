@@ -21,11 +21,11 @@
   </picture>
 </p>
 
-**Keep posting fast in Telegram. Own your audience, federation, and AI curation on Atoll.**
+**Keep posting fast in Telegram. Own your domain, social graph, and AI curation on Atoll.**
 
 `tg-atoll-bridge` is a lightweight, single-writer bridge that mirrors your public Telegram channel to your **Atoll** instance — with idempotent history backfill, automatic WebP/MP3 media conversion, zero open ports, and private **Atoll → Telegram DM** replies.
 
-> **Why not two-way sync?** A Telegram channel is a `1 → N` broadcast stream; Atoll is an `M ↔ N` federated social network. Two-way sync dumps out-of-context replies into your channel. This bridge keeps your channel clean and routes all social interactions privately through your Bot DM.
+> **Why not two-way sync?** A Telegram channel is a `1 → N` broadcast stream; Atoll is an `M ↔ N` decentralized social network. Two-way sync dumps out-of-context replies into your channel. This bridge keeps your channel clean and routes all social interactions privately through your Bot DM.
 
 ---
 
