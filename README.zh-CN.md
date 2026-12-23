@@ -1,17 +1,24 @@
-<p align="center">
-  <img src="./assets/hero.svg" alt="tg-atoll-bridge: Write in Telegram. Own your social graph on Atoll." width="100%">
-</p>
+<h1 align="center">tg-atoll-bridge</h1>
+
+<p align="center">继续用 Telegram 记录，把数据主权与去中心化社交交给 Atoll。</p>
 
 <p align="center">
   <a href="./README.md">English</a> · <strong>简体中文</strong>
 </p>
 
 <p align="center">
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
-  <img src="https://img.shields.io/badge/python-3.12%2B-3776ab.svg" alt="Python 3.12+">
-  <img src="https://img.shields.io/badge/docker-amd64%20%7C%20arm64-2496ed.svg" alt="Docker multi-arch">
-  <img src="https://img.shields.io/badge/ports-zero%20inbound-34d399.svg" alt="Zero inbound ports">
-  <img src="https://img.shields.io/badge/tests-69%20passing-22c55e.svg" alt="Tests passing">
+  <a href="https://github.com/tianshanghong/tg-atoll-bridge/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/tianshanghong/tg-atoll-bridge/ci.yml?branch=main&amp;style=flat-square&amp;label=CI&amp;labelColor=18181b&amp;color=0d9488" alt="CI status"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-18181b?style=flat-square&amp;labelColor=18181b&amp;color=0d9488" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/python-3.12%2B-18181b?style=flat-square&amp;labelColor=18181b&amp;color=52525b" alt="Python 3.12+">
+  <img src="https://img.shields.io/badge/docker-amd64%20%7C%20arm64-18181b?style=flat-square&amp;labelColor=18181b&amp;color=52525b" alt="Docker multi-arch">
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/hero-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/hero-light.svg">
+    <img src="./assets/hero-light.svg" alt="tg-atoll-bridge 架构图：Telegram 频道经桥接器同步到 Atoll，互动通过 Owner DM 私聊回复" width="100%">
+  </picture>
 </p>
 
 **继续用 Telegram 极速记录，同时把数据主权、去中心化社交和 AI 策展交给 Atoll。**
@@ -55,7 +62,11 @@ docker run --rm -it -v "$PWD:/work" -w /work ghcr.io/tianshanghong/tg-atoll-brid
 ## 核心亮点：不离开 Telegram 的私聊互动闭环
 
 <p align="center">
-  <img src="./assets/dm-loop.svg" alt="Owner Telegram DM reply loop posting cleanly back to an Atoll thread" width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/dm-loop-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/dm-loop-light.svg">
+    <img src="./assets/dm-loop-light.svg" alt="Owner Telegram DM 私聊回复闭环，直接回到对应 Atoll 对话串" width="100%">
+  </picture>
 </p>
 
 - **公开频道零污染**：回复、引用、提及、点赞、关注和群组邀请只推送到 `OWNER_TELEGRAM_USER_ID` 的私聊 DM。

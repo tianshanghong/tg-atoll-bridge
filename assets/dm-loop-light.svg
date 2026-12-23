@@ -1,0 +1,83 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 288" role="img" aria-label="Owner Telegram DM reply loop to Atoll thread">
+  <defs>
+    <clipPath id="canvasClip">
+      <rect x="0.5" y="0.5" width="959" height="287" rx="16"/>
+    </clipPath>
+    <pattern id="dotGrid" width="24" height="24" patternUnits="userSpaceOnUse">
+      <circle cx="12" cy="12" r="1" fill="#D4D4D8" opacity="0.55"/>
+    </pattern>
+    <filter id="cardShadow" x="-5%" y="-10%" width="110%" height="125%">
+      <feDropShadow dx="0" dy="2" stdDeviation="4" flood-color="#09090B" flood-opacity="0.04"/>
+    </filter>
+  </defs>
+
+  <style>
+    .sans { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Inter, "Helvetica Neue", Arial, sans-serif; }
+    .mono { font-family: ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace; }
+  </style>
+
+  <!-- Canvas & architectural dot grid -->
+  <rect x="0.5" y="0.5" width="959" height="287" rx="16" fill="#FAFAFA"/>
+  <rect x="0.5" y="0.5" width="959" height="287" fill="url(#dotGrid)" clip-path="url(#canvasClip)"/>
+  <rect x="0.5" y="0.5" width="959" height="287" rx="16" fill="none" stroke="#E4E4E7" stroke-width="1"/>
+
+  <!-- Left panel: Telegram DM -->
+  <g filter="url(#cardShadow)">
+    <rect x="36" y="24" width="392" height="240" rx="14" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1"/>
+  </g>
+  <line x1="36" y1="68" x2="428" y2="68" stroke="#E4E4E7" stroke-width="1"/>
+  <circle cx="58" cy="46" r="4" fill="#0284C7"/>
+  <text x="72" y="50.5" class="sans" font-size="13.5" font-weight="600" fill="#18181B">Telegram DM</text>
+  <text x="408" y="50.5" text-anchor="end" class="mono" font-size="11.5" fill="#52525B">Owner only</text>
+
+  <!-- Bubble 1: incoming notification -->
+  <rect x="56" y="86" width="292" height="64" rx="10" fill="#F4F4F5" stroke="#E4E4E7" stroke-width="1"/>
+  <text x="72" y="109" class="sans" font-size="12" font-weight="600" fill="#52525B">Alice replied</text>
+  <text x="72" y="132" class="sans" font-size="13.5" fill="#18181B">Love this self-hosted setup.</text>
+
+  <!-- Bubble 2: owner swipe-reply -->
+  <rect x="116" y="166" width="292" height="76" rx="10" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/>
+  <rect x="132" y="180" width="2.5" height="16" rx="1.25" fill="#0D9488"/>
+  <text x="142" y="192" class="sans" font-size="11.5" font-weight="600" fill="#0D9488">Alice</text>
+  <text x="132" y="221" class="sans" font-size="13.5" fill="#18181B">Thanks! Bridge is open source.</text>
+
+  <!-- Center connector -->
+  <text x="480" y="132" text-anchor="middle" class="mono" font-size="11.5" fill="#52525B">reply</text>
+  <line x1="444" y1="144" x2="514" y2="144" stroke="#0D9488" stroke-width="1.5" stroke-linecap="round"/>
+  <path d="M 509 139 L 514 144 L 509 149" fill="none" stroke="#0D9488" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/>
+
+  <!-- Right panel: Atoll Thread -->
+  <g filter="url(#cardShadow)">
+    <rect x="532" y="24" width="392" height="240" rx="14" fill="#FFFFFF" stroke="#E4E4E7" stroke-width="1"/>
+  </g>
+  <line x1="532" y1="68" x2="924" y2="68" stroke="#E4E4E7" stroke-width="1"/>
+  <circle cx="554" cy="46" r="4" fill="#0D9488"/>
+  <text x="568" y="50.5" class="sans" font-size="13.5" font-weight="600" fill="#18181B">Atoll Thread</text>
+  <text x="904" y="50.5" text-anchor="end" class="mono" font-size="11.5" fill="#52525B">Public</text>
+
+  <!-- Highlighted Row 3 surface (behind spine end) -->
+  <rect x="546" y="190" width="364" height="56" rx="10" fill="#F0FDFA" stroke="#99F6E4" stroke-width="1"/>
+
+  <!-- Vertical thread spine behind avatars -->
+  <line x1="568" y1="102" x2="568" y2="218" stroke="#E4E4E7" stroke-width="1.5"/>
+
+  <!-- Row 1: Original post -->
+  <circle cx="568" cy="102" r="11" fill="#F4F4F5" stroke="#E4E4E7" stroke-width="1"/>
+  <text x="568" y="106" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#52525B">Y</text>
+  <text x="592" y="98" class="sans" font-size="12.5" font-weight="600" fill="#18181B">You</text>
+  <text x="904" y="98" text-anchor="end" class="mono" font-size="11" fill="#71717A">from Telegram</text>
+  <text x="592" y="118" class="sans" font-size="13" fill="#18181B">Single-writer bridges keep feeds clean.</text>
+
+  <!-- Row 2: Alice reply -->
+  <circle cx="568" cy="156" r="11" fill="#F4F4F5" stroke="#E4E4E7" stroke-width="1"/>
+  <text x="568" y="160" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#52525B">A</text>
+  <text x="592" y="152" class="sans" font-size="12.5" font-weight="600" fill="#18181B">Alice</text>
+  <text x="592" y="172" class="sans" font-size="13" fill="#18181B">Love this self-hosted setup.</text>
+
+  <!-- Row 3: Owner DM reply -->
+  <circle cx="568" cy="218" r="11" fill="#FFFFFF" stroke="#0D9488" stroke-width="1.5"/>
+  <text x="568" y="222" text-anchor="middle" class="sans" font-size="11" font-weight="600" fill="#0D9488">Y</text>
+  <text x="592" y="212" class="sans" font-size="12.5" font-weight="600" fill="#18181B">You</text>
+  <text x="896" y="212" text-anchor="end" class="mono" font-size="11" font-weight="500" fill="#0D9488">via DM</text>
+  <text x="592" y="232" class="sans" font-size="13" fill="#18181B">Thanks! Bridge is open source.</text>
+</svg>

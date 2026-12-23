@@ -1,17 +1,24 @@
-<p align="center">
-  <img src="./assets/hero.svg" alt="tg-atoll-bridge: Write in Telegram. Own your social graph on Atoll." width="100%">
-</p>
+<h1 align="center">tg-atoll-bridge</h1>
+
+<p align="center">Write in Telegram. Own your social graph on Atoll.</p>
 
 <p align="center">
   <strong>English</strong> · <a href="./README.zh-CN.md">简体中文</a>
 </p>
 
 <p align="center">
-  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-blue.svg" alt="MIT License"></a>
-  <img src="https://img.shields.io/badge/python-3.12%2B-3776ab.svg" alt="Python 3.12+">
-  <img src="https://img.shields.io/badge/docker-amd64%20%7C%20arm64-2496ed.svg" alt="Docker multi-arch">
-  <img src="https://img.shields.io/badge/ports-zero%20inbound-34d399.svg" alt="Zero inbound ports">
-  <img src="https://img.shields.io/badge/tests-69%20passing-22c55e.svg" alt="Tests passing">
+  <a href="https://github.com/tianshanghong/tg-atoll-bridge/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/tianshanghong/tg-atoll-bridge/ci.yml?branch=main&amp;style=flat-square&amp;label=CI&amp;labelColor=18181b&amp;color=0d9488" alt="CI status"></a>
+  <a href="./LICENSE"><img src="https://img.shields.io/badge/license-MIT-18181b?style=flat-square&amp;labelColor=18181b&amp;color=0d9488" alt="MIT License"></a>
+  <img src="https://img.shields.io/badge/python-3.12%2B-18181b?style=flat-square&amp;labelColor=18181b&amp;color=52525b" alt="Python 3.12+">
+  <img src="https://img.shields.io/badge/docker-amd64%20%7C%20arm64-18181b?style=flat-square&amp;labelColor=18181b&amp;color=52525b" alt="Docker multi-arch">
+</p>
+
+<p align="center">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/hero-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/hero-light.svg">
+    <img src="./assets/hero-light.svg" alt="tg-atoll-bridge architecture: Telegram channel syncs through the bridge to Atoll, with private replies via Owner DM" width="100%">
+  </picture>
 </p>
 
 **Keep posting fast in Telegram. Own your audience, federation, and AI curation on Atoll.**
@@ -55,7 +62,11 @@ Set up tg-atoll-bridge (https://github.com/tianshanghong/tg-atoll-bridge) to bri
 ## The Signature Workflow: Private DM Reply Loop
 
 <p align="center">
-  <img src="./assets/dm-loop.svg" alt="Owner Telegram DM reply loop posting cleanly back to an Atoll thread" width="100%">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="./assets/dm-loop-dark.svg">
+    <source media="(prefers-color-scheme: light)" srcset="./assets/dm-loop-light.svg">
+    <img src="./assets/dm-loop-light.svg" alt="Owner Telegram DM reply loop posting cleanly back to an Atoll thread" width="100%">
+  </picture>
 </p>
 
 - **Zero channel pollution** — Replies, quotes, mentions, reactions, follows, and group invites go strictly to `OWNER_TELEGRAM_USER_ID`'s private DM.
