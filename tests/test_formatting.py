@@ -253,3 +253,86 @@ def test_extract_channel_post_links_and_boundary_safe_rewrite() -> None:
     assert "https://plain.example/p" in all_urls
     assert "https://preview.example/x" in all_urls
 
+
+def test_atoll_domain_mention_links_unwrap_across_all_parsers() -> None:
+    parts = [
+        ("Thanks ", None),
+        ("@alice.example", "https://alice.example/"),
+        (" and ", None),
+        ("@bob.example", "https://bob.example"),
+        (" plus ", None),
+        ("@alice.example", "https://alice.example/posts/123"),
+        (", ", None),
+        ("Alice", "https://alice.example/"),
+        (", ", None),
+        ("@alice.example", "https://other.example/"),
+        (" and ", None),
+        ("repo", "https://github.com/example/repo"),
+    ]
+    full_text = "".join(t for t, _ in parts)
+    entities: list[dict] = []
+    desktop_parts: list[dict] = []
+    html_parts: list[str] = []
+    cursor = 0
+    for chunk, href in parts:
+        units = len(chunk.encode("utf-16-le")) // 2
+        if href:
+            entities.append({"type": "text_link", "offset": cursor, "length": units, "url": href})
+            desktop_parts.append({"type": "text_link", "text": chunk, "href": href})
+            html_parts.append(f'<a href="{href}">{chunk}</a>')
+        else:
+            desktop_parts.append({"type": "plain", "text": chunk})
+            html_parts.append(chunk)
+        cursor += units
+
+    expected_md = (
+        "Thanks @alice.example and @bob.example "
+        "plus [@alice.example](https://alice.example/posts/123), "
+        "[Alice](https://alice.example/), "
+        "[@alice.example](https://other.example/) "
+        "and [repo](https://github.com/example/repo)"
+    )
+
+    for label, result in [
+        ("entities", entities_to_markdown(full_text, entities)),
+        ("desktop", desktop_text_to_markdown(None, desktop_parts)),
+        ("web", web_html_to_markdown(BeautifulSoup("".join(html_parts), "html.parser"))),
+    ]:
+        md, quote, _ = result
+        assert md == expected_md, f"{label} markdown mismatch: {md!r}"
+        assert quote == "https://alice.example/posts/123", f"{label} quote mismatch: {quote!r}"
+
+    # When only @domain home links precede an external link, quote_url must pick the external link.
+    solo_text = "cc @alice.example check repo"
+    off_m, len_m = _utf16_offset_len(solo_text, "@alice.example")
+    off_r, len_r = _utf16_offset_len(solo_text, "repo")
+    solo_entities = [
+        {"type": "text_link", "offset": off_m, "length": len_m, "url": "https://alice.example/"},
+        {"type": "text_link", "offset": off_r, "length": len_r, "url": "https://github.com/example/repo"},
+    ]
+    solo_desktop = [
+        {"type": "plain", "text": "cc "},
+        {"type": "text_link", "text": "@alice.example", "href": "https://alice.example/"},
+        {"type": "plain", "text": " check "},
+        {"type": "text_link", "text": "repo", "href": "https://github.com/example/repo"},
+    ]
+    solo_html = (
+        'cc <a href="https://alice.example/">@alice.example</a> '
+        'check <a href="https://github.com/example/repo">repo</a>'
+    )
+    for label, result in [
+        ("entities-solo", entities_to_markdown(solo_text, solo_entities)),
+        ("desktop-solo", desktop_text_to_markdown(None, solo_desktop)),
+        ("web-solo", web_html_to_markdown(BeautifulSoup(solo_html, "html.parser"))),
+    ]:
+        md, quote, _ = result
+        assert md == "cc @alice.example check [repo](https://github.com/example/repo)", label
+        assert quote == "https://github.com/example/repo", label
+
+    # Whitespace inside a web HTML @domain anchor must be preserved when unwrapped.
+    ws_html = 'cc<a href="https://alice.example/"> @alice.example </a>done'
+    ws_md, ws_quote, _ = web_html_to_markdown(BeautifulSoup(ws_html, "html.parser"))
+    assert ws_md == "cc @alice.example done"
+    assert ws_quote is None
+
+

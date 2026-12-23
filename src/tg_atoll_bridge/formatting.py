@@ -10,6 +10,10 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 _URL_RE = re.compile(r"https?://[^\s<>()\[\]\"']+")
 _HASHTAG_RE = re.compile(r"(?<!\w)#[^\s#.,;:!?()\[\]{}\"'<>`*~]+", re.UNICODE)
 _BACKTICK_RUN_RE = re.compile(r"`+")
+_DOMAIN_MENTION_RE = re.compile(
+    r"^@((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63})$",
+    re.IGNORECASE,
+)
 
 # Closing/opening order priorities for nested entities sharing boundaries.
 _ENTITY_PRIORITY = {
@@ -233,6 +237,20 @@ def _utf16_slice(raw: bytes, start_units: int, end_units: int) -> str:
     return raw[start_units * 2 : end_units * 2].decode("utf-16-le")
 
 
+def _is_atoll_domain_mention_link(text: str, href: str) -> bool:
+    if not text or not href:
+        return False
+    m = _DOMAIN_MENTION_RE.match(text.strip())
+    if not m:
+        return False
+    parsed = urlparse(href.strip())
+    if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+        return False
+    if parsed.hostname.lower() != m.group(1).lower():
+        return False
+    return parsed.path in {"", "/"} and not parsed.query and not parsed.fragment
+
+
 def _collect_entity_urls(
     text: str,
     entities: list[dict] | None = None,
@@ -252,7 +270,7 @@ def _collect_entity_urls(
             end = min(offset + length, total_units)
             if etype == "text_link":
                 href = str(ent.get("url") or ent.get("href") or "").strip()
-                if href:
+                if href and not _is_atoll_domain_mention_link(_utf16_slice(raw, offset, end), href):
                     urls.append(href)
             elif etype == "url":
                 urls.append(_utf16_slice(raw, offset, end).strip())
@@ -313,6 +331,11 @@ def entities_to_markdown(
             tag = slice_text.strip().lower()
             if tag and tag not in hashtags:
                 hashtags.append(tag)
+
+        if etype == "text_link":
+            href = str(ent.get("url") or ent.get("href") or "").strip()
+            if _is_atoll_domain_mention_link(slice_text, href):
+                continue
 
         if etype in _ENTITY_PRIORITY:
             adj_offset, adj_end = offset, end
@@ -504,6 +527,8 @@ def _is_ignorable_web_link(text: str, href: str) -> bool:
         path = parsed.path.strip("/").lower()
         if handle and host in {"t.me", "telegram.me"} and path == handle:
             return True
+    if _is_atoll_domain_mention_link(text, href):
+        return True
     return low_href in {f"mailto:{text.lower()}", f"tel:{text.lower()}"}
 
 
@@ -552,7 +577,9 @@ def _node_to_markdown(node: object, url_candidates: list[str]) -> str:
         if not href:
             return text
         if _is_ignorable_web_link(text, href):
-            return text
+            lead = inner[: len(inner) - len(inner.lstrip())]
+            trail = inner[len(inner.rstrip()) :]
+            return f"{lead}{text}{trail}"
         url_candidates.append(href)
         if not text or text == href:
             return href
