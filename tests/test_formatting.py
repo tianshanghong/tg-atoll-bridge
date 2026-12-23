@@ -152,3 +152,104 @@ def test_nested_italic_inside_text_link_after_emoji() -> None:
     assert md == "🚀 Read [*awesome* guide](https://guide.example/docs) now"
     assert quote == "https://guide.example/docs"
 
+
+def test_format_blockquote_handles_multiline_and_blank_lines() -> None:
+    from tg_atoll_bridge.formatting import format_blockquote
+
+    assert format_blockquote("  line 1\n\nline 2  ") == "> line 1\n>\n> line 2"
+    assert format_blockquote("   ") == ""
+
+
+def test_quote_url_skips_tme_s_channel_query_and_web_mentions() -> None:
+    from tg_atoll_bridge.formatting import extract_all_urls_from_web_html
+
+    html = (
+        '<a href="https://t.me/s/my_channel?q=%23tag">#tag</a> '
+        '<a href="https://t.me/alice">@alice</a> '
+        '<a href="mailto:hi@example.org">hi@example.org</a> '
+        '<a href="tel:+15551234">+15551234</a> '
+        "<b>bold </b><i> italic</i><s> strike </s>"
+        '<span class="tg-spoiler"> secret </span>'
+    )
+    tag = BeautifulSoup(html, "html.parser")
+    md, quote, tags = web_html_to_markdown(tag, channel_username="my_channel")
+    assert quote is None
+    assert "#tag" in tags
+    assert "@alice" in md and "t.me/alice" not in md
+    assert "hi@example.org" in md and "mailto:" not in md
+    assert "+15551234" in md and "tel:" not in md
+    assert md == "#tag @alice hi@example.org +15551234 **bold**  *italic* ~~strike~~  ||secret||"
+    assert "https://t.me/s/my_channel?q=%23tag" not in extract_all_urls_from_web_html(tag)
+
+
+def test_text_link_whitespace_and_backtick_escaping() -> None:
+    text = "go label end and `x` plus ```\ncode\n```"
+    off_l, len_l = _utf16_offset_len(text, " label ")
+    off_c, len_c = _utf16_offset_len(text, "`x`")
+    off_p, len_p = _utf16_offset_len(text, "```\ncode\n```")
+    md, quote, _ = entities_to_markdown(
+        text,
+        [
+            {"type": "text_link", "offset": off_l, "length": len_l, "url": "https://example.org/l"},
+            {"type": "code", "offset": off_c, "length": len_c},
+            {"type": "pre", "offset": off_p, "length": len_p, "language": "md"},
+        ],
+    )
+    assert "go [label](https://example.org/l) end" in md
+    assert "`` `x` ``" in md
+    assert "````md\n```\ncode\n```\n````" in md
+    assert quote == "https://example.org/l"
+
+    html = '<pre><code class="language-md">```\ncode\n```</code></pre>'
+    web_md, _, _ = web_html_to_markdown(BeautifulSoup(html, "html.parser"))
+    assert "````md\n```\ncode\n```\n````" in web_md
+
+
+def test_extract_channel_post_links_and_boundary_safe_rewrite() -> None:
+    from tg_atoll_bridge.formatting import (
+        extract_all_urls_from_entities,
+        extract_channel_post_links,
+        rewrite_markdown_urls,
+    )
+
+    urls = [
+        "https://t.me/my_channel/12",
+        "https://t.me/s/MY_CHANNEL/123?single",
+        "https://telegram.me/my_channel/12",
+        "https://t.me/s/my_channel?q=%23tag",
+        "https://notes.example.com/posts/45",
+        "https://notes.example.com/46",
+        "https://other.example.com/posts/99",
+    ]
+    links = extract_channel_post_links(
+        urls,
+        channel_username="my_channel",
+        mirror_base_url="https://notes.example.com",
+    )
+    assert links == [
+        ("https://t.me/my_channel/12", 12),
+        ("https://t.me/s/MY_CHANNEL/123?single", 123),
+        ("https://telegram.me/my_channel/12", 12),
+        ("https://notes.example.com/posts/45", 45),
+        ("https://notes.example.com/46", 46),
+    ]
+
+    md = "See https://t.me/my_channel/12 and [p123](https://t.me/my_channel/123)."
+    rewritten = rewrite_markdown_urls(
+        md,
+        {
+            "https://t.me/my_channel/12": "https://atoll.example.com/p/12",
+            "https://t.me/my_channel/123": "https://atoll.example.com/p/123",
+        },
+    )
+    assert rewritten == "See https://atoll.example.com/p/12 and [p123](https://atoll.example.com/p/123)."
+
+    all_urls = extract_all_urls_from_entities(
+        "Check ref and https://plain.example/p",
+        [{"type": "text_link", "offset": 6, "length": 3, "url": "https://t.me/my_channel/12"}],
+        extra_urls=["https://preview.example/x"],
+    )
+    assert "https://t.me/my_channel/12" in all_urls
+    assert "https://plain.example/p" in all_urls
+    assert "https://preview.example/x" in all_urls
+

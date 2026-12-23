@@ -11,8 +11,10 @@ import httpx
 from tg_atoll_bridge.config import Config
 from tg_atoll_bridge.formatting import (
     content_hash,
+    format_blockquote,
     normalize_for_reconcile,
     normalize_plain_for_reconcile,
+    rewrite_markdown_urls,
     should_skip_post,
 )
 from tg_atoll_bridge.media import _is_image_document, process_media, should_download_media
@@ -258,16 +260,60 @@ class SyncEngine:
             notes.append(f"[View original post]({fallback_url})")
         return notes
 
+    def _resolve_internal_references(
+        self, post: CanonicalPost, reply_url: str | None
+    ) -> tuple[dict[str, str], list[str], str | None]:
+        url_rewrites: dict[str, str] = {}
+        quote_urls: list[str] = []
+        self_ids = set(post.msg_ids)
+
+        def _add_quote(url: str | None) -> None:
+            if not url or url == reply_url or url in quote_urls:
+                return
+            quote_urls.append(url)
+
+        for raw_url, target_id in post.internal_quote_links:
+            if target_id in self_ids:
+                continue
+            mapped = self.store.lookup_atoll_url(target_id)
+            if mapped:
+                url_rewrites[raw_url] = mapped
+                _add_quote(mapped)
+
+        resolved_fwd_url = post.forwarded_from_url
+        if post.forwarded_from_msg_id is not None and post.forwarded_from_msg_id not in self_ids:
+            mapped_fwd = self.store.lookup_atoll_url(post.forwarded_from_msg_id)
+            if mapped_fwd:
+                resolved_fwd_url = mapped_fwd
+                _add_quote(mapped_fwd)
+
+        # Append external quote_url after internal Atoll post quotes so Atoll
+        # renders the cited internal post as the primary full quote card.
+        _add_quote(post.quote_url)
+        return url_rewrites, quote_urls, resolved_fwd_url
+
     def _compose_body(
         self,
         post: CanonicalPost,
         fallback_notes: list[str],
+        *,
+        url_rewrites: dict[str, str] | None = None,
+        forwarded_url: str | None = None,
     ) -> str:
         sections: list[str] = []
         if post.forwarded_from:
-            sections.append(f"*Forwarded from {post.forwarded_from}*")
+            if forwarded_url:
+                sections.append(f"*Forwarded from [{post.forwarded_from}]({forwarded_url})*")
+            else:
+                sections.append(f"*Forwarded from {post.forwarded_from}*")
+        if post.reply_quote_markdown:
+            q_md = rewrite_markdown_urls(post.reply_quote_markdown, url_rewrites or {})
+            bq = format_blockquote(q_md)
+            if bq:
+                sections.append(bq)
         if post.markdown.strip():
-            sections.append(post.markdown.strip())
+            body_md = rewrite_markdown_urls(post.markdown.strip(), url_rewrites or {})
+            sections.append(body_md)
         if post.has_unsupported_media and not any(
             "Attachment" in n or "video" in n.lower() for n in fallback_notes
         ):
@@ -363,11 +409,19 @@ class SyncEngine:
             )
 
         reply_url = self._resolve_reply_url(post)
+        url_rewrites, quote_urls, resolved_fwd_url = self._resolve_internal_references(
+            post, reply_url
+        )
         fingerprints = [m.fingerprint() for m in post.media]
         media_fp = "|".join(fingerprints)
 
         prelim_notes = self._predict_prelim_notes(post)
-        prelim_body = self._compose_body(post, prelim_notes)
+        prelim_body = self._compose_body(
+            post,
+            prelim_notes,
+            url_rewrites=url_rewrites,
+            forwarded_url=resolved_fwd_url,
+        )
 
         album_msg_ids = (
             self.store.get_album_msg_ids(existing.atoll_url) if existing is not None else []
@@ -379,7 +433,8 @@ class SyncEngine:
             and len(post.msg_ids) == 1
         )
         effective_fp = existing.media_fingerprint if (is_partial_album_edit and existing) else media_fp
-        h = content_hash(prelim_body, post.quote_url, reply_url, [effective_fp] if effective_fp else [])
+        quote_hash_key = "\n".join(quote_urls) or None
+        h = content_hash(prelim_body, quote_hash_key, reply_url, [effective_fp] if effective_fp else [])
 
         if existing is not None and update_existing and existing.content_hash == h:
             return SyncResult(
@@ -421,10 +476,15 @@ class SyncEngine:
                 prepared, fallback_notes = await self.prepare_media_for_post(post)
                 media_count = len(prepared)
                 media_bytes = sum(len(pm.data) for pm in prepared)
-                body = self._compose_body(post, fallback_notes)
+                body = self._compose_body(
+                    post,
+                    fallback_notes,
+                    url_rewrites=url_rewrites,
+                    forwarded_url=resolved_fwd_url,
+                )
             else:
                 body = prelim_body
-            if not body and media_count == 0 and not post.quote_url and not reply_url:
+            if not body and media_count == 0 and not quote_urls and not reply_url:
                 return SyncResult(status="skipped_empty", msg_ids=post.msg_ids)
             return SyncResult(
                 status="dry_run",
@@ -435,7 +495,7 @@ class SyncEngine:
             )
 
         if existing is not None and update_existing:
-            quotes = [post.quote_url] if post.quote_url else []
+            quotes = quote_urls
             if is_partial_album_edit:
                 # Telegram edited_channel_post sends only the edited message of an album.
                 # Omit `media` so Atoll preserves all existing album attachments.
@@ -494,7 +554,12 @@ class SyncEngine:
                 )
 
             prepared_media, fallback_notes = await self.prepare_media_for_post(post)
-            body = self._compose_body(post, fallback_notes)
+            body = self._compose_body(
+                post,
+                fallback_notes,
+                url_rewrites=url_rewrites,
+                forwarded_url=resolved_fwd_url,
+            )
             media_ids, media_bytes = await self._upload_prepared_media(prepared_media)
             updated = await self.atoll.post_update(
                 existing.atoll_url,
@@ -522,9 +587,14 @@ class SyncEngine:
             )
 
         prepared_media, fallback_notes = await self.prepare_media_for_post(post)
-        body = self._compose_body(post, fallback_notes)
+        body = self._compose_body(
+            post,
+            fallback_notes,
+            url_rewrites=url_rewrites,
+            forwarded_url=resolved_fwd_url,
+        )
 
-        if not body and not prepared_media and not post.quote_url and not reply_url:
+        if not body and not prepared_media and not quote_urls and not reply_url:
             return SyncResult(status="skipped_empty", msg_ids=post.msg_ids)
 
         media_ids, media_bytes = await self._upload_prepared_media(prepared_media)
@@ -532,8 +602,8 @@ class SyncEngine:
         refs: list[dict[str, str]] = []
         if reply_url:
             refs.append({"rel": "reply", "url": reply_url})
-        if post.quote_url:
-            refs.append({"rel": "quote", "url": post.quote_url})
+        for q_url in quote_urls:
+            refs.append({"rel": "quote", "url": q_url})
 
         created = await self.atoll.post_create(
             body,
@@ -579,6 +649,8 @@ class SyncEngine:
         markdown: str,
         media_items: list[CanonicalMedia],
         fallback_url: str,
+        reply_quote_markdown: str | None = None,
+        quote_urls: list[str] | None = None,
     ) -> dict[str, Any]:
         media_ids: list[str] = []
         notes: list[str] = []
@@ -601,14 +673,30 @@ class SyncEngine:
             if note:
                 notes.append(note)
 
-        parts = [p for p in (markdown.strip(), "\n".join(notes).strip()) if p]
+        parts: list[str] = []
+        if reply_quote_markdown:
+            bq = format_blockquote(reply_quote_markdown)
+            if bq:
+                parts.append(bq)
+        if markdown.strip():
+            parts.append(markdown.strip())
+        note_block = "\n".join(notes).strip()
+        if note_block:
+            parts.append(note_block)
         body = "\n\n".join(parts).strip()
         if not body and not media_ids:
             raise ValueError("Cannot send an empty reply to Atoll")
+
+        refs: list[dict[str, str]] = [{"rel": "reply", "url": target_atoll_url}]
+        seen_quotes: set[str] = {target_atoll_url}
+        for q_url in quote_urls or ():
+            if q_url and q_url not in seen_quotes:
+                seen_quotes.add(q_url)
+                refs.append({"rel": "quote", "url": q_url})
 
         # Leave audience unset so Atoll inherits the target post's circle/group.
         return await self.atoll.post_create(
             body,
             media=media_ids or None,
-            refs=[{"rel": "reply", "url": target_atoll_url}],
+            refs=refs,
         )

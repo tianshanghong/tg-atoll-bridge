@@ -9,6 +9,7 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 
 _URL_RE = re.compile(r"https?://[^\s<>()\[\]\"']+")
 _HASHTAG_RE = re.compile(r"(?<!\w)#[^\s#.,;:!?()\[\]{}\"'<>`*~]+", re.UNICODE)
+_BACKTICK_RUN_RE = re.compile(r"`+")
 
 # Closing/opening order priorities for nested entities sharing boundaries.
 _ENTITY_PRIORITY = {
@@ -23,8 +24,44 @@ _ENTITY_PRIORITY = {
     "code": 7,
 }
 
-_INLINE_EMPHASIS_TYPES = {"bold", "italic", "strikethrough"}
+_INLINE_EMPHASIS_TYPES = {"bold", "italic", "strikethrough", "text_link"}
 _BLOCKQUOTE_TYPES = {"blockquote", "expandable_blockquote"}
+
+
+def _max_backtick_run(text: str) -> int:
+    runs = _BACKTICK_RUN_RE.findall(text)
+    return max((len(r) for r in runs), default=0)
+
+
+def _inline_code_delim(text: str) -> tuple[str, str]:
+    delim = "`" * (_max_backtick_run(text) + 1)
+    needs_pad = bool(text) and (
+        text.startswith("`") or text.endswith("`") or (text.startswith(" ") and text.endswith(" ") and text.strip())
+    )
+    return delim, (" " if needs_pad else "")
+
+
+def _code_fence(text: str) -> str:
+    return "`" * max(3, _max_backtick_run(text) + 1)
+
+
+def _wrap_inline(inner: str, marker: str) -> str:
+    if not inner:
+        return ""
+    stripped = inner.strip()
+    if not stripped:
+        return inner
+    lead = inner[: len(inner) - len(inner.lstrip())]
+    trail = inner[len(inner.rstrip()) :]
+    return f"{lead}{marker}{stripped}{marker}{trail}"
+
+
+def format_blockquote(markdown: str) -> str:
+    cleaned = markdown.strip()
+    if not cleaned:
+        return ""
+    lines = cleaned.splitlines()
+    return "\n".join(f"> {line}" if line else ">" for line in lines)
 
 
 def _is_external_quote_candidate(
@@ -41,13 +78,78 @@ def _is_external_quote_candidate(
         return False
     if channel_username and host in {"t.me", "telegram.me"}:
         path = parsed.path.lstrip("/")
-        if path.lower().startswith(channel_username.lower() + "/") or path.lower() == channel_username.lower():
+        if path.lower().startswith("s/"):
+            path = path[2:]
+        ch = channel_username.lstrip("@").lower()
+        if path.lower().startswith(ch + "/") or path.lower() == ch:
             return False
     return True
 
 
 def _clean_url(url: str) -> str:
     return url.rstrip(".,;:!?)")
+
+
+def extract_channel_post_links(
+    urls: Iterable[str],
+    *,
+    channel_username: str | None = None,
+    mirror_base_url: str | None = None,
+) -> list[tuple[str, int]]:
+    ch = channel_username.strip().lstrip("@").lower() if channel_username else ""
+    mirror_host = ""
+    mirror_prefix = ""
+    if mirror_base_url:
+        mp = urlparse(mirror_base_url.strip().rstrip("/"))
+        mirror_host = (mp.hostname or "").lower()
+        mirror_prefix = mp.path.rstrip("/")
+
+    results: list[tuple[str, int]] = []
+    seen: set[str] = set()
+    for raw in urls:
+        cleaned = _clean_url(str(raw).strip())
+        if not cleaned or cleaned in seen:
+            continue
+        parsed = urlparse(cleaned)
+        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+            continue
+        host = parsed.hostname.lower()
+        msg_id: int | None = None
+
+        if ch and host in {"t.me", "telegram.me"}:
+            path = parsed.path.lstrip("/")
+            if path.lower().startswith("s/"):
+                path = path[2:]
+            m = re.match(rf"^{re.escape(ch)}/(\d+)(?:/|$)", path, re.IGNORECASE)
+            if m:
+                msg_id = int(m.group(1))
+        elif mirror_host and host == mirror_host:
+            path = parsed.path
+            if mirror_prefix:
+                if not path.startswith(mirror_prefix):
+                    continue
+                path = path[len(mirror_prefix) :]
+            m = re.match(r"^/(?:posts/)?(\d+)(?:/|$)", path)
+            if m:
+                msg_id = int(m.group(1))
+
+        if msg_id is not None:
+            seen.add(cleaned)
+            results.append((cleaned, msg_id))
+    return results
+
+
+def rewrite_markdown_urls(markdown: str, replacements: dict[str, str]) -> str:
+    if not markdown or not replacements:
+        return markdown
+    out = markdown
+    for old_url in sorted(replacements, key=len, reverse=True):
+        new_url = replacements[old_url]
+        if not old_url or old_url == new_url:
+            continue
+        pattern = re.compile(re.escape(old_url) + r"(?=$|[\s)\]>.,;:!?\"'])")
+        out = pattern.sub(lambda _m, rep=new_url: rep, out)
+    return out
 
 
 def extract_quote_url(
@@ -90,14 +192,13 @@ def _format_entity_open(entity: dict) -> str:
     if etype == "strikethrough":
         return "~~"
     if etype == "code":
-        return "`"
+        return f"{entity.get('_delim', '`')}{entity.get('_pad', '')}"
     if etype == "pre":
         lang = str(entity.get("language") or "").strip()
-        return f"```{lang}\n"
+        fence = str(entity.get("_fence") or "```")
+        return f"{fence}{lang}\n"
     if etype in _BLOCKQUOTE_TYPES:
         return "\n> "
-    if etype in _BLOCKQUOTE_TYPES:
-        return "\n"
     if etype == "text_link":
         return "["
     if etype == "spoiler":
@@ -114,9 +215,10 @@ def _format_entity_close(entity: dict) -> str:
     if etype == "strikethrough":
         return "~~"
     if etype == "code":
-        return "`"
+        return f"{entity.get('_pad', '')}{entity.get('_delim', '`')}"
     if etype == "pre":
-        return "\n```"
+        fence = str(entity.get("_fence") or "```")
+        return f"\n{fence}"
     if etype in _BLOCKQUOTE_TYPES:
         return "\n"
     if etype == "text_link":
@@ -131,10 +233,48 @@ def _utf16_slice(raw: bytes, start_units: int, end_units: int) -> str:
     return raw[start_units * 2 : end_units * 2].decode("utf-16-le")
 
 
+def _collect_entity_urls(
+    text: str,
+    entities: list[dict] | None = None,
+    *,
+    extra_urls: Iterable[str] = (),
+) -> list[str]:
+    urls: list[str] = []
+    if text:
+        raw = text.encode("utf-16-le")
+        total_units = len(raw) // 2
+        for ent in entities or []:
+            etype = str(ent.get("type", ""))
+            offset = int(ent.get("offset", 0))
+            length = int(ent.get("length", 0))
+            if length <= 0 or offset < 0 or offset >= total_units:
+                continue
+            end = min(offset + length, total_units)
+            if etype == "text_link":
+                href = str(ent.get("url") or ent.get("href") or "").strip()
+                if href:
+                    urls.append(href)
+            elif etype == "url":
+                urls.append(_utf16_slice(raw, offset, end).strip())
+        urls.extend(_URL_RE.findall(text))
+    urls.extend(str(u).strip() for u in extra_urls if str(u).strip())
+    return urls
+
+
+def extract_all_urls_from_entities(
+    text: str,
+    entities: list[dict] | None = None,
+    *,
+    extra_urls: Iterable[str] = (),
+) -> list[str]:
+    return _collect_entity_urls(text, entities, extra_urls=extra_urls)
+
+
 def entities_to_markdown(
     text: str,
     entities: list[dict] | None = None,
     *,
+    extra_urls: Iterable[str] = (),
     skip_quote: bool = False,
     own_domains: set[str] | None = None,
     channel_username: str | None = None,
@@ -144,12 +284,19 @@ def entities_to_markdown(
     Returns ``(markdown, quote_url, hashtags)``.
     """
     if not text:
-        return "", None, []
+        quote_url = (
+            None
+            if skip_quote
+            else extract_quote_url(
+                extra_urls, own_domains=own_domains, channel_username=channel_username
+            )
+        )
+        return "", quote_url, []
 
     raw = text.encode("utf-16-le")
     total_units = len(raw) // 2
 
-    url_candidates: list[str] = []
+    url_candidates = _collect_entity_urls(text, entities, extra_urls=extra_urls)
     hashtags: list[str] = []
 
     supported: list[dict] = []
@@ -166,12 +313,6 @@ def entities_to_markdown(
             tag = slice_text.strip().lower()
             if tag and tag not in hashtags:
                 hashtags.append(tag)
-        elif etype == "text_link":
-            href = str(ent.get("url") or ent.get("href") or "").strip()
-            if href:
-                url_candidates.append(href)
-        elif etype == "url":
-            url_candidates.append(slice_text.strip())
 
         if etype in _ENTITY_PRIORITY:
             adj_offset, adj_end = offset, end
@@ -187,14 +328,17 @@ def entities_to_markdown(
             item = dict(ent)
             item["offset"] = adj_offset
             item["end"] = adj_end
+            if etype == "code":
+                delim, pad = _inline_code_delim(slice_text)
+                item["_delim"] = delim
+                item["_pad"] = pad
+            elif etype == "pre":
+                item["_fence"] = _code_fence(slice_text)
             supported.append(item)
 
     for tag in extract_hashtags(text):
         if tag not in hashtags:
             hashtags.append(tag)
-
-    for match in _URL_RE.findall(text):
-        url_candidates.append(match)
 
     # Render using boundary events so UTF-16 offsets stay exact for CJK + emojis.
     if not supported:
@@ -274,15 +418,10 @@ def entities_to_markdown(
     return md, quote_url, hashtags
 
 
-def desktop_text_to_markdown(
+def _desktop_parts_to_text_entities(
     text_field: object,
     text_entities: list[dict] | None = None,
-    *,
-    skip_quote: bool = False,
-    own_domains: set[str] | None = None,
-    channel_username: str | None = None,
-) -> tuple[str, str | None, list[str]]:
-    """Convert Telegram Desktop export ``text`` / ``text_entities`` into Markdown."""
+) -> tuple[str, list[dict]]:
     parts: list[dict] = []
     if isinstance(text_entities, list) and text_entities:
         parts = [p for p in text_entities if isinstance(p, dict)]
@@ -296,7 +435,7 @@ def desktop_text_to_markdown(
         parts = [{"type": "plain", "text": text_field}]
 
     if not parts:
-        return "", None, []
+        return "", []
 
     buf: list[str] = []
     entities: list[dict] = []
@@ -316,13 +455,56 @@ def desktop_text_to_markdown(
             entities.append(ent)
         offset_units += units
 
+    return "".join(buf), entities
+
+
+def extract_all_urls_from_desktop(
+    text_field: object,
+    text_entities: list[dict] | None = None,
+    *,
+    extra_urls: Iterable[str] = (),
+) -> list[str]:
+    text, entities = _desktop_parts_to_text_entities(text_field, text_entities)
+    return _collect_entity_urls(text, entities, extra_urls=extra_urls)
+
+
+def desktop_text_to_markdown(
+    text_field: object,
+    text_entities: list[dict] | None = None,
+    *,
+    extra_urls: Iterable[str] = (),
+    skip_quote: bool = False,
+    own_domains: set[str] | None = None,
+    channel_username: str | None = None,
+) -> tuple[str, str | None, list[str]]:
+    """Convert Telegram Desktop export ``text`` / ``text_entities`` into Markdown."""
+    text, entities = _desktop_parts_to_text_entities(text_field, text_entities)
+    if not text and not extra_urls:
+        return "", None, []
     return entities_to_markdown(
-        "".join(buf),
+        text,
         entities,
+        extra_urls=extra_urls,
         skip_quote=skip_quote,
         own_domains=own_domains,
         channel_username=channel_username,
     )
+
+
+def _is_ignorable_web_link(text: str, href: str) -> bool:
+    if not text or not href:
+        return False
+    low_href = href.lower()
+    if text.startswith("#") and ("t.me/" in low_href or "telegram.me/" in low_href) and "?q=" in low_href:
+        return True
+    if text.startswith("@"):
+        handle = text[1:].strip().lower()
+        parsed = urlparse(href)
+        host = (parsed.hostname or "").lower()
+        path = parsed.path.strip("/").lower()
+        if handle and host in {"t.me", "telegram.me"} and path == handle:
+            return True
+    return low_href in {f"mailto:{text.lower()}", f"tel:{text.lower()}"}
 
 
 def _node_to_markdown(node: object, url_candidates: list[str]) -> str:
@@ -345,37 +527,56 @@ def _node_to_markdown(node: object, url_candidates: list[str]) -> str:
                     lang = cls.removeprefix("language-")
                     break
         inner = (code or node).get_text()
-        return f"```{lang}\n{inner}\n```"
+        fence = _code_fence(inner)
+        return f"{fence}{lang}\n{inner}\n{fence}"
 
     inner = "".join(_node_to_markdown(child, url_candidates) for child in node.children)
 
     if name in {"b", "strong"}:
-        return f"**{inner}**" if inner else ""
+        return _wrap_inline(inner, "**")
     if name in {"i", "em"}:
-        return f"*{inner}*" if inner else ""
+        return _wrap_inline(inner, "*")
     if name in {"s", "del", "strike"}:
-        return f"~~{inner}~~" if inner else ""
+        return _wrap_inline(inner, "~~")
     if name == "code":
-        return f"`{inner}`" if inner else ""
+        if not inner:
+            return ""
+        delim, pad = _inline_code_delim(inner)
+        return f"{delim}{pad}{inner}{pad}{delim}"
     if name == "blockquote":
         lines = inner.strip("\n").splitlines()
         return "\n" + "\n".join(f"> {line}" for line in lines) + "\n"
     if name == "a":
         href = str(node.get("href") or "").strip()
-        if href:
-            url_candidates.append(href)
         text = inner.strip()
         if not href:
             return text
+        if _is_ignorable_web_link(text, href):
+            return text
+        url_candidates.append(href)
         if not text or text == href:
             return href
-        # Unwrap t.me hashtag/mention links cleanly.
-        if text.startswith("#") and "t.me/" in href and "?q=" in href:
-            return text
-        return f"[{text}]({href})"
+        lead = inner[: len(inner) - len(inner.lstrip())]
+        trail = inner[len(inner.rstrip()) :]
+        return f"{lead}[{text}]({href}){trail}"
     if name == "span" and "tg-spoiler" in (node.get("class") or []):
-        return f"||{inner}||" if inner else ""
+        return _wrap_inline(inner, "||")
     return inner
+
+
+def extract_all_urls_from_web_html(
+    tag: Tag | str | None,
+    *,
+    extra_urls: Iterable[str] = (),
+) -> list[str]:
+    if tag is None:
+        return [str(u).strip() for u in extra_urls if str(u).strip()]
+    root: Tag = BeautifulSoup(tag, "html.parser") if isinstance(tag, str) else tag
+    url_candidates: list[str] = []
+    md = "".join(_node_to_markdown(child, url_candidates) for child in root.children)
+    url_candidates.extend(_URL_RE.findall(md))
+    url_candidates.extend(str(u).strip() for u in extra_urls if str(u).strip())
+    return url_candidates
 
 
 def web_html_to_markdown(
@@ -391,11 +592,7 @@ def web_html_to_markdown(
         md = ""
         url_candidates: list[str] = list(extra_urls)
     else:
-        if isinstance(tag, str):
-            soup = BeautifulSoup(tag, "html.parser")
-            root: Tag = soup
-        else:
-            root = tag
+        root: Tag = BeautifulSoup(tag, "html.parser") if isinstance(tag, str) else tag
         url_candidates = []
         md = "".join(_node_to_markdown(child, url_candidates) for child in root.children)
         md = re.sub(r"\n{3,}", "\n\n", md).strip()

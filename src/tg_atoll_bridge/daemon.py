@@ -270,6 +270,7 @@ class BridgeDaemon:
             channel_username=self.config.telegram_channel_username,
             min_id=self.config.auto_backfill_min_id,
             own_domains=self.config.own_domains,
+            mirror_base_url=self.config.public_mirror_base_url,
             page_delay=0.2,
         )
         if self.config.auto_backfill_limit is not None and self.config.auto_backfill_limit >= 0:

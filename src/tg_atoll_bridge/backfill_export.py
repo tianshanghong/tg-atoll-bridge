@@ -5,9 +5,14 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from tg_atoll_bridge.formatting import desktop_text_to_markdown
+from tg_atoll_bridge.formatting import (
+    desktop_text_to_markdown,
+    entities_to_markdown,
+    extract_all_urls_from_desktop,
+    extract_channel_post_links,
+)
 from tg_atoll_bridge.models import CanonicalMedia, CanonicalPost
-from tg_atoll_bridge.telegram import merge_album_posts
+from tg_atoll_bridge.telegram import _format_location_markdown, merge_album_posts
 
 
 def _resolve_export_path(base_dir: Path, raw_path: object) -> Path | None:
@@ -119,6 +124,55 @@ def _extract_export_media(msg: dict[str, Any], base_dir: Path) -> tuple[list[Can
     return media, has_unsupported
 
 
+def _extract_reply_quote(
+    raw_quote: object,
+    *,
+    own_domains: set[str] | None = None,
+    channel_username: str | None = None,
+) -> str | None:
+    if not raw_quote:
+        return None
+    if isinstance(raw_quote, str):
+        md, _, _ = desktop_text_to_markdown(
+            raw_quote,
+            None,
+            skip_quote=True,
+            own_domains=own_domains,
+            channel_username=channel_username,
+        )
+        return md.strip() or None
+    if isinstance(raw_quote, list):
+        md, _, _ = desktop_text_to_markdown(
+            raw_quote,
+            None,
+            skip_quote=True,
+            own_domains=own_domains,
+            channel_username=channel_username,
+        )
+        return md.strip() or None
+    if isinstance(raw_quote, dict):
+        q_text = raw_quote.get("text")
+        q_entities = raw_quote.get("entities") or raw_quote.get("text_entities")
+        if isinstance(q_text, str) and isinstance(q_entities, list) and q_entities and "offset" in q_entities[0]:
+            md, _, _ = entities_to_markdown(
+                q_text,
+                q_entities,
+                skip_quote=True,
+                own_domains=own_domains,
+                channel_username=channel_username,
+            )
+            return md.strip() or None
+        md, _, _ = desktop_text_to_markdown(
+            q_text,
+            q_entities if isinstance(q_entities, list) else None,
+            skip_quote=True,
+            own_domains=own_domains,
+            channel_username=channel_username,
+        )
+        return md.strip() or None
+    return None
+
+
 def load_export_history(
     export_json_path: Path,
     *,
@@ -126,6 +180,7 @@ def load_export_history(
     max_id: int | None = None,
     own_domains: set[str] | None = None,
     channel_username: str | None = None,
+    mirror_base_url: str | None = None,
 ) -> list[CanonicalPost]:
     data = json.loads(export_json_path.read_text(encoding="utf-8"))
     messages = data.get("messages") or []
@@ -145,6 +200,43 @@ def load_export_history(
             own_domains=own_domains,
             channel_username=channel_username,
         )
+        all_urls = extract_all_urls_from_desktop(msg.get("text"), msg.get("text_entities"))
+        internal_quote_links = extract_channel_post_links(
+            all_urls,
+            channel_username=channel_username,
+            mirror_base_url=mirror_base_url,
+        )
+        reply_quote_markdown = _extract_reply_quote(
+            msg.get("reply_to_quote"),
+            own_domains=own_domains,
+            channel_username=channel_username,
+        )
+
+        if isinstance(msg.get("poll"), dict):
+            poll = msg["poll"]
+            poll_q = str(poll.get("question") or "").strip()
+            if poll_q:
+                note = f"**Poll:** {poll_q}"
+                answers = [
+                    str(a.get("text") or "").strip()
+                    for a in (poll.get("answers") or [])
+                    if isinstance(a, dict) and str(a.get("text") or "").strip()
+                ]
+                if answers:
+                    note = note + "\n\n" + "\n".join(f"- {a}" for a in answers)
+                markdown = f"{markdown}\n\n{note}".strip() if markdown else note
+        elif isinstance(msg.get("location_information"), dict):
+            loc = msg["location_information"]
+            lat, lon = loc.get("latitude"), loc.get("longitude")
+            if lat is not None and lon is not None:
+                note = _format_location_markdown(
+                    lat,
+                    lon,
+                    title=str(msg.get("place_name") or "").strip() or None,
+                    address=str(msg.get("address") or "").strip() or None,
+                )
+                markdown = f"{markdown}\n\n{note}".strip() if markdown else note
+
         media, has_unsupported = _extract_export_media(msg, base_dir)
         reply_id = msg.get("reply_to_message_id")
         fwd = msg.get("forwarded_from")
@@ -155,6 +247,8 @@ def load_export_history(
             markdown=markdown,
             quote_url=quote_url,
             reply_to_msg_id=int(reply_id) if reply_id is not None else None,
+            reply_quote_markdown=reply_quote_markdown,
+            internal_quote_links=internal_quote_links,
             media=media,
             forwarded_from=str(fwd) if fwd else None,
             has_unsupported_media=has_unsupported,

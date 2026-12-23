@@ -107,3 +107,66 @@ async def test_fetch_channel_history_forwards_own_domains() -> None:
     assert len(posts) == 1
     assert posts[0].quote_url is None
 
+
+def test_parse_web_page_internal_links_forward_url_video_thumb_and_poll() -> None:
+    html = """
+<html><body>
+<div class="tgme_widget_message" data-post="my_channel/20">
+  <div class="tgme_widget_message_forwarded_from">
+    <a class="tgme_widget_message_forwarded_from_name" href="https://t.me/my_channel/5">My Channel</a>
+  </div>
+  <div class="tgme_widget_message_text js-message_text">
+    See <a href="https://t.me/my_channel/6">old</a> and <a href="https://notes.example.com/posts/7">mirror</a>
+    and <a href="https://t.me/s/my_channel?q=%23tag">#tag</a> and <a href="https://t.me/bob">@bob</a>
+  </div>
+  <div class="tgme_widget_message_footer">
+    <time datetime="2026-01-05T00:00:00+00:00"></time>
+  </div>
+</div>
+
+<div class="tgme_widget_message" data-post="my_channel/21">
+  <div class="message_media_not_supported_wrap">
+    <i class="tgme_widget_message_video_thumb" style="background-image:url('https://cdn.example/vthumb.jpg')"></i>
+    <div class="message_media_not_supported">Media is too big</div>
+  </div>
+  <div class="tgme_widget_message_footer">
+    <time datetime="2026-01-06T00:00:00+00:00"></time>
+  </div>
+</div>
+
+<div class="tgme_widget_message" data-post="my_channel/22">
+  <div class="tgme_widget_message_poll">
+    <div class="tgme_widget_message_poll_question">Favorite?</div>
+    <div class="tgme_widget_message_poll_options">
+      <div class="tgme_widget_message_poll_option_text">Cats</div>
+      <div class="tgme_widget_message_poll_option_text">Dogs</div>
+    </div>
+  </div>
+  <div class="tgme_widget_message_footer">
+    <time datetime="2026-01-07T00:00:00+00:00"></time>
+  </div>
+</div>
+</body></html>
+"""
+    posts = parse_web_page(
+        html,
+        "my_channel",
+        own_domains={"notes.example.com", "atoll.example.com"},
+        mirror_base_url="https://notes.example.com",
+    )
+    p20, p21, p22 = posts
+    assert p20.quote_url is None
+    assert p20.forwarded_from_url == "https://t.me/my_channel/5"
+    assert p20.forwarded_from_msg_id == 5
+    assert p20.internal_quote_links == [
+        ("https://t.me/my_channel/6", 6),
+        ("https://notes.example.com/posts/7", 7),
+    ]
+
+    assert p21.has_unsupported_media is True
+    assert len(p21.media) == 1
+    assert p21.media[0].kind == "video"
+    assert p21.media[0].thumb_remote_url == "https://cdn.example/vthumb.jpg"
+
+    assert p22.markdown == "**Poll:** Favorite?\n\n- Cats\n- Dogs"
+

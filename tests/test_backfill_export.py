@@ -79,3 +79,59 @@ def test_load_export_history_groups_albums_and_media(tmp_path: Path) -> None:
     dpost = posts[2]
     assert dpost.media[0].kind == "document"
     assert dpost.media[0].filename == "paper.pdf"
+
+
+def test_load_export_history_quotes_internal_links_polls_and_locations(tmp_path: Path) -> None:
+    export = {
+        "name": "Example",
+        "messages": [
+            {
+                "id": 10,
+                "type": "message",
+                "date_unixtime": "1700001000",
+                "reply_to_message_id": 2,
+                "reply_to_quote": {"text": "Quoted excerpt"},
+                "text_entities": [
+                    {"type": "plain", "text": "Ref "},
+                    {"type": "text_link", "text": "post 2", "href": "https://t.me/my_channel/2"},
+                ],
+            },
+            {
+                "id": 11,
+                "type": "message",
+                "date_unixtime": "1700001100",
+                "text": "",
+                "poll": {
+                    "question": "Lunch?",
+                    "answers": [{"text": "Ramen"}, {"text": "Tacos"}],
+                },
+            },
+            {
+                "id": 12,
+                "type": "message",
+                "date_unixtime": "1700001200",
+                "text": "",
+                "place_name": "Cafe",
+                "address": "1 Main St",
+                "location_information": {"latitude": 40.71, "longitude": -74.0},
+            },
+        ],
+    }
+    json_path = tmp_path / "result.json"
+    json_path.write_text(json.dumps(export), encoding="utf-8")
+
+    posts = load_export_history(
+        json_path,
+        own_domains={"notes.example.com"},
+        channel_username="my_channel",
+        mirror_base_url="https://notes.example.com",
+    )
+    p10, p11, p12 = posts
+    assert p10.reply_quote_markdown == "Quoted excerpt"
+    assert p10.internal_quote_links == [("https://t.me/my_channel/2", 2)]
+    assert p10.quote_url is None
+
+    assert p11.markdown == "**Poll:** Lunch?\n\n- Ramen\n- Tacos"
+    assert "**Location:** Cafe" in p12.markdown
+    assert "1 Main St" in p12.markdown
+    assert "40.71, -74.0" in p12.markdown

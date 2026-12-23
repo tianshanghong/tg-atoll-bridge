@@ -4,6 +4,7 @@ import logging
 from typing import Any
 
 from tg_atoll_bridge.config import Config
+from tg_atoll_bridge.formatting import rewrite_markdown_urls
 from tg_atoll_bridge.ports import StateRepository, TelegramGateway
 from tg_atoll_bridge.sync import SyncEngine
 from tg_atoll_bridge.telegram import parse_telegram_message
@@ -68,12 +69,35 @@ class OwnerDmRouter:
             return
 
         parsed = parse_telegram_message(msg, self.config, source="owner_dm_reply")
+        url_rewrites: dict[str, str] = {}
+        resolved_quotes: list[str] = []
+        for raw_url, target_id in parsed.internal_quote_links:
+            mapped = self.store.lookup_atoll_url(target_id)
+            if not mapped:
+                continue
+            url_rewrites[raw_url] = mapped
+            if mapped != target.target_atoll_url and mapped not in resolved_quotes:
+                resolved_quotes.append(mapped)
+        if (
+            parsed.quote_url
+            and parsed.quote_url != target.target_atoll_url
+            and parsed.quote_url not in resolved_quotes
+        ):
+            resolved_quotes.append(parsed.quote_url)
+        reply_md = rewrite_markdown_urls(parsed.markdown, url_rewrites)
+        reply_quote_md = (
+            rewrite_markdown_urls(parsed.reply_quote_markdown, url_rewrites)
+            if parsed.reply_quote_markdown
+            else None
+        )
         try:
             created = await self.sync_engine.reply_from_owner_dm(
                 target_atoll_url=target.target_atoll_url,
-                markdown=parsed.markdown,
+                markdown=reply_md,
                 media_items=parsed.media,
                 fallback_url=target.target_atoll_url,
+                reply_quote_markdown=reply_quote_md,
+                quote_urls=resolved_quotes or None,
             )
             reply_url = str(created.get("url") or "")
             await self.telegram.send_message(

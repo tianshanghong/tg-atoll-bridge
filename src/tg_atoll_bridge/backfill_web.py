@@ -9,7 +9,11 @@ from urllib.parse import urlparse
 import httpx
 from bs4 import BeautifulSoup, Tag
 
-from tg_atoll_bridge.formatting import web_html_to_markdown
+from tg_atoll_bridge.formatting import (
+    extract_all_urls_from_web_html,
+    extract_channel_post_links,
+    web_html_to_markdown,
+)
 from tg_atoll_bridge.models import CanonicalMedia, CanonicalPost
 
 log = logging.getLogger(__name__)
@@ -40,12 +44,43 @@ def _extract_reply_id(block: Tag) -> int | None:
     return int(m.group(1)) if m else None
 
 
-def _extract_forwarded_from(block: Tag) -> str | None:
+def _extract_forwarded_from(
+    block: Tag, channel_lower: str
+) -> tuple[str | None, str | None, int | None]:
     fwd = block.select_one(".tgme_widget_message_forwarded_from_name")
     if fwd is None:
-        return None
-    text = fwd.get_text(" ", strip=True)
-    return text or None
+        return None, None, None
+    text = fwd.get_text(" ", strip=True) or None
+    href = str(fwd.get("href") or "").strip() or None
+    fwd_msg_id: int | None = None
+    if href:
+        parsed = urlparse(href)
+        host = (parsed.hostname or "").lower()
+        if host in {"t.me", "telegram.me"}:
+            parts = parsed.path.strip("/").split("/")
+            if parts and parts[0].lower() == "s":
+                parts = parts[1:]
+            if len(parts) == 2 and parts[0].lower() == channel_lower and parts[1].isdigit():
+                fwd_msg_id = int(parts[1])
+    return text, href, fwd_msg_id
+
+
+def _extract_poll_markdown(block: Tag) -> str:
+    q_el = block.select_one(".tgme_widget_message_poll_question")
+    if q_el is None:
+        return ""
+    question = q_el.get_text(" ", strip=True)
+    if not question:
+        return ""
+    note = f"**Poll:** {question}"
+    opts = [
+        el.get_text(" ", strip=True)
+        for el in block.select(".tgme_widget_message_poll_option_text")
+        if el.get_text(" ", strip=True)
+    ]
+    if opts:
+        note = note + "\n\n" + "\n".join(f"- {o}" for o in opts)
+    return note
 
 
 def _extract_web_media(
@@ -82,24 +117,56 @@ def _extract_web_media(
             )
         )
 
+    # Video poster thumbnails (may exist on <video> wrappers or unsupported large-video placeholders)
+    video_thumbs: list[str] = []
+    for thumb_el in block.select("i.tgme_widget_message_video_thumb"):
+        m = _BG_URL_RE.search(str(thumb_el.get("style") or ""))
+        if m and m.group(1) not in video_thumbs:
+            video_thumbs.append(m.group(1))
+
     # Videos & animations
+    video_count = 0
     for video_el in block.select("video.tgme_widget_message_video"):
         src = str(video_el.get("src") or "").strip()
         if not src:
             source = video_el.select_one("source")
             src = str(source.get("src") or "").strip() if source else ""
+        thumb_url = video_thumbs[video_count] if video_count < len(video_thumbs) else None
         if src and src not in seen_urls:
             seen_urls.add(src)
+            video_count += 1
             media.append(
                 CanonicalMedia(
                     kind="video",
                     filename=f"video_{msg_id}_{len(media) + 1}.mp4",
                     mime_type="video/mp4",
                     remote_url=src,
+                    thumb_remote_url=thumb_url,
                 )
             )
         elif not src:
             has_unsupported = True
+            if thumb_url:
+                video_count += 1
+                media.append(
+                    CanonicalMedia(
+                        kind="video",
+                        filename=f"video_{msg_id}_{len(media) + 1}.mp4",
+                        mime_type="video/mp4",
+                        thumb_remote_url=thumb_url,
+                    )
+                )
+
+    if video_count == 0 and has_unsupported and video_thumbs:
+        for t_url in video_thumbs:
+            media.append(
+                CanonicalMedia(
+                    kind="video",
+                    filename=f"video_{msg_id}_{len(media) + 1}.mp4",
+                    mime_type="video/mp4",
+                    thumb_remote_url=t_url,
+                )
+            )
 
     # Voice messages
     for voice_el in block.select("audio.tgme_widget_message_voice"):
@@ -131,6 +198,7 @@ def parse_web_page(
     channel_username: str,
     *,
     own_domains: set[str] | None = None,
+    mirror_base_url: str | None = None,
 ) -> list[CanonicalPost]:
     soup = BeautifulSoup(html, "html.parser")
     channel_lower = channel_username.strip().lstrip("@").lower()
@@ -167,8 +235,19 @@ def parse_web_page(
             own_domains=own_domains,
             channel_username=channel_username,
         )
+        poll_md = _extract_poll_markdown(block)
+        if poll_md:
+            markdown = f"{markdown}\n\n{poll_md}".strip() if markdown else poll_md
+
+        all_urls = extract_all_urls_from_web_html(text_el, extra_urls=preview_urls)
+        internal_quote_links = extract_channel_post_links(
+            all_urls,
+            channel_username=channel_username,
+            mirror_base_url=mirror_base_url,
+        )
 
         media, has_unsupported, msg_ids = _extract_web_media(block, msg_id, channel_lower)
+        fwd_name, fwd_url, fwd_msg_id = _extract_forwarded_from(block, channel_lower)
 
         posts.append(
             CanonicalPost(
@@ -178,8 +257,11 @@ def parse_web_page(
                 markdown=markdown,
                 quote_url=quote_url,
                 reply_to_msg_id=_extract_reply_id(block),
+                internal_quote_links=internal_quote_links,
                 media=media,
-                forwarded_from=_extract_forwarded_from(block),
+                forwarded_from=fwd_name,
+                forwarded_from_url=fwd_url,
+                forwarded_from_msg_id=fwd_msg_id,
                 has_unsupported_media=has_unsupported,
                 raw_hashtags=hashtags,
                 source="backfill_web",
@@ -197,6 +279,7 @@ async def fetch_channel_history(
     page_delay: float = 0.2,
     max_pages: int = 200,
     own_domains: set[str] | None = None,
+    mirror_base_url: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> list[CanonicalPost]:
     channel = channel_username.strip().lstrip("@")
@@ -213,7 +296,12 @@ async def fetch_channel_history(
         for page_idx in range(max_pages):
             resp = await client.get(url)
             resp.raise_for_status()
-            page_posts = parse_web_page(resp.text, channel, own_domains=own_domains)
+            page_posts = parse_web_page(
+                resp.text,
+                channel,
+                own_domains=own_domains,
+                mirror_base_url=mirror_base_url,
+            )
             if not page_posts:
                 break
 

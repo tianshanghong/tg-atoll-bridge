@@ -571,4 +571,122 @@ async def test_reconcile_cross_source_plain_text_and_unique_timestamp(tmp_path: 
         assert len(fake_atoll.creates) == 1
 
 
+async def test_sync_partial_quote_internal_quote_cards_and_self_forward(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    fake_atoll = _FakeAtoll()
+    loader = _FakeMediaLoader(None)
+
+    with Store(cfg.db_path) as store:
+        store.record_synced_post(
+            msg_ids=[10],
+            media_group_id=None,
+            atoll_url="https://atoll.example.com/p/10",
+            content_hash="h10",
+            media_ids=[],
+            source="live",
+            published_at="2026-04-01T00:00:00Z",
+        )
+        store.record_synced_post(
+            msg_ids=[11],
+            media_group_id=None,
+            atoll_url="https://atoll.example.com/p/11",
+            content_hash="h11",
+            media_ids=[],
+            source="live",
+            published_at="2026-04-02T00:00:00Z",
+        )
+        engine = SyncEngine(cfg, store, fake_atoll, media_loader=loader)  # type: ignore[arg-type]
+
+        post = CanonicalPost(
+            msg_ids=[20],
+            primary_msg_id=20,
+            published_at="2026-04-03T00:00:00Z",
+            markdown="Compare [old](https://t.me/my_channel/10) with https://external.example/doc",
+            reply_to_msg_id=11,
+            reply_quote_markdown="Excerpt from https://t.me/my_channel/10\nsecond line",
+            quote_url="https://external.example/doc",
+            internal_quote_links=[
+                ("https://t.me/my_channel/10", 10),
+                ("https://t.me/my_channel/11", 11),  # same as reply_url -> must not duplicate as quote
+                ("https://t.me/my_channel/20", 20),  # self -> skip
+            ],
+            forwarded_from="My Channel",
+            forwarded_from_url="https://t.me/my_channel/10",
+            forwarded_from_msg_id=10,
+        )
+        res = await engine.sync_post(post)
+        assert res.status == "created"
+        created = fake_atoll.creates[0]
+        assert created["content"].startswith("*Forwarded from [My Channel](https://atoll.example.com/p/10)*")
+        assert "> Excerpt from https://atoll.example.com/p/10\n> second line" in created["content"]
+        assert "[old](https://atoll.example.com/p/10)" in created["content"]
+        # Internal quote comes FIRST (primary card), followed by external quote_url.
+        assert created["refs"] == [
+            {"rel": "reply", "url": "https://atoll.example.com/p/11"},
+            {"rel": "quote", "url": "https://atoll.example.com/p/10"},
+            {"rel": "quote", "url": "https://external.example/doc"},
+        ]
+
+        # Updating with an extra internal quote link must change content_hash and send updated quotes.
+        store.record_synced_post(
+            msg_ids=[12],
+            media_group_id=None,
+            atoll_url="https://atoll.example.com/p/12",
+            content_hash="h12",
+            media_ids=[],
+            source="live",
+            published_at="2026-04-02T01:00:00Z",
+        )
+        edited = CanonicalPost(
+            msg_ids=[20],
+            primary_msg_id=20,
+            published_at="2026-04-03T00:00:00Z",
+            markdown="Compare [old](https://t.me/my_channel/10) and https://notes.example.com/posts/12",
+            reply_to_msg_id=11,
+            reply_quote_markdown="Excerpt from https://t.me/my_channel/10\nsecond line",
+            quote_url="https://external.example/doc",
+            internal_quote_links=[
+                ("https://t.me/my_channel/10", 10),
+                ("https://notes.example.com/posts/12", 12),
+            ],
+            forwarded_from="My Channel",
+            forwarded_from_url="https://t.me/my_channel/10",
+            forwarded_from_msg_id=10,
+        )
+        upd = await engine.sync_post(edited, update_existing=True)
+        assert upd.status == "updated"
+        assert fake_atoll.updates[0]["quotes"] == [
+            "https://atoll.example.com/p/10",
+            "https://atoll.example.com/p/12",
+            "https://external.example/doc",
+        ]
+        assert "https://atoll.example.com/p/12" in fake_atoll.updates[0]["content"]
+
+
+async def test_reply_from_owner_dm_includes_partial_quote_and_quote_refs(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    fake_atoll = _FakeAtoll()
+    loader = _FakeMediaLoader(None)
+
+    with Store(cfg.db_path) as store:
+        engine = SyncEngine(cfg, store, fake_atoll, media_loader=loader)  # type: ignore[arg-type]
+        await engine.reply_from_owner_dm(
+            target_atoll_url="https://alice.example/p/42",
+            markdown="See https://atoll.example.com/p/10",
+            media_items=[],
+            fallback_url="https://alice.example/p/42",
+            reply_quote_markdown="Alice's snippet",
+            quote_urls=[
+                "https://atoll.example.com/p/10",
+                "https://alice.example/p/42",  # target reply URL -> skip
+                "https://atoll.example.com/p/10",  # duplicate -> skip
+            ],
+        )
+        assert fake_atoll.creates[0]["content"] == "> Alice's snippet\n\nSee https://atoll.example.com/p/10"
+        assert fake_atoll.creates[0]["refs"] == [
+            {"rel": "reply", "url": "https://alice.example/p/42"},
+            {"rel": "quote", "url": "https://atoll.example.com/p/10"},
+        ]
+
+
 

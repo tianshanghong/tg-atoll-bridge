@@ -49,7 +49,7 @@ def _build_export(tmp_path: Path) -> tuple[Path, dict]:
         {"type": "pre", "text": "print(1)", "language": "python"},
         {"type": "plain", "text": "\nEnd"},
     ]
-    text4 = "Self https://notes.example.com/posts/5 and https://ext.example/b"
+    text4 = "Self https://notes.example.com/posts/999 and https://ext.example/b"
     text_album = "Album caption"
     entities_album = [
         {"type": "plain", "text": "Album "},

@@ -57,8 +57,12 @@ class CanonicalPost:
     media_group_id: str | None = None
     quote_url: str | None = None
     reply_to_msg_id: int | None = None
+    reply_quote_markdown: str | None = None
+    internal_quote_links: list[tuple[str, int]] = field(default_factory=list)
     media: list[CanonicalMedia] = field(default_factory=list)
     forwarded_from: str | None = None
+    forwarded_from_url: str | None = None
+    forwarded_from_msg_id: int | None = None
     has_unsupported_media: bool = False
     raw_hashtags: list[str] = field(default_factory=list)
     source: str = "live"

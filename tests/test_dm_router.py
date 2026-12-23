@@ -37,6 +37,8 @@ class _FakeReplySync:
         markdown: str,
         media_items: list[CanonicalMedia],
         fallback_url: str,
+        reply_quote_markdown: str | None = None,
+        quote_urls: list[str] | None = None,
     ) -> dict[str, Any]:
         if self.fail:
             raise RuntimeError("boom")
@@ -45,6 +47,8 @@ class _FakeReplySync:
                 "target": target_atoll_url,
                 "markdown": markdown,
                 "media_count": len(media_items),
+                "reply_quote_markdown": reply_quote_markdown,
+                "quote_urls": quote_urls,
             }
         )
         return {"url": "https://atoll.example.com/p/replied-1"}
@@ -138,9 +142,47 @@ async def test_dm_router_strict_owner_commands_replies_and_errors(tmp_path: Path
             }
         )
         assert sync.calls == [
-            {"target": "https://alice.example/p/42", "markdown": "With image!", "media_count": 1}
+            {
+                "target": "https://alice.example/p/42",
+                "markdown": "With image!",
+                "media_count": 1,
+                "reply_quote_markdown": None,
+                "quote_urls": None,
+            }
         ]
         assert "replied-1" in tg.sent[-1]["text"]
+
+        # Reply with partial quote and internal channel link resolves via store
+        store.record_synced_post(
+            msg_ids=[10],
+            media_group_id=None,
+            atoll_url="https://atoll.example.com/p/10",
+            content_hash="h10",
+            media_ids=[],
+            source="live",
+            published_at="2026-01-01T00:00:00Z",
+        )
+        sync.calls.clear()
+        await router.handle_message(
+            {
+                "message_id": 7,
+                "date": 1700000000,
+                "chat": {"id": 777, "type": "private"},
+                "from": {"id": 777},
+                "text": "Check https://t.me/my_channel/10",
+                "quote": {"text": "Selected line"},
+                "reply_to_message": {"message_id": 501},
+            }
+        )
+        assert sync.calls == [
+            {
+                "target": "https://alice.example/p/42",
+                "markdown": "Check https://atoll.example.com/p/10",
+                "media_count": 0,
+                "reply_quote_markdown": "Selected line",
+                "quote_urls": ["https://atoll.example.com/p/10"],
+            }
+        ]
 
         # Error reported back to owner
         failing_router = OwnerDmRouter(cfg, store, tg, _FakeReplySync(fail=True))  # type: ignore[arg-type]

@@ -118,6 +118,7 @@ async def _cmd_backfill_web(args: argparse.Namespace) -> int:
         max_id=args.max_id,
         page_delay=0.2,
         own_domains=config.own_domains,
+        mirror_base_url=config.public_mirror_base_url,
     )
     return await _run_backfill(posts, args, config)
 
@@ -135,6 +136,7 @@ async def _cmd_backfill_export(args: argparse.Namespace) -> int:
         max_id=args.max_id,
         own_domains=config.own_domains,
         channel_username=config.telegram_channel_username,
+        mirror_base_url=config.public_mirror_base_url,
     )
     return await _run_backfill(posts, args, config)
 

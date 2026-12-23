@@ -7,7 +7,11 @@ from typing import Any
 import httpx
 
 from tg_atoll_bridge.config import Config
-from tg_atoll_bridge.formatting import entities_to_markdown
+from tg_atoll_bridge.formatting import (
+    entities_to_markdown,
+    extract_all_urls_from_entities,
+    extract_channel_post_links,
+)
 from tg_atoll_bridge.models import CanonicalMedia, CanonicalPost
 
 log = logging.getLogger(__name__)
@@ -120,31 +124,65 @@ class TelegramClient:
         return dict(res) if isinstance(res, dict) else {}
 
 
-def _format_forward_origin(msg: dict[str, Any]) -> str | None:
+def _format_forward_origin(
+    msg: dict[str, Any], channel_username: str
+) -> tuple[str | None, str | None, int | None]:
+    ch_lower = channel_username.strip().lstrip("@").lower()
     origin = msg.get("forward_origin")
     if isinstance(origin, dict):
         otype = origin.get("type")
         if otype == "channel":
             chat = origin.get("chat") or {}
-            title = chat.get("title") or chat.get("username")
-            return str(title) if title else None
+            title = str(chat.get("title") or chat.get("username") or "") or None
+            username = str(chat.get("username") or "").strip().lstrip("@")
+            raw_mid = origin.get("message_id")
+            fwd_url = f"https://t.me/{username}/{int(raw_mid)}" if username and raw_mid else None
+            self_mid = (
+                int(raw_mid) if username and raw_mid and username.lower() == ch_lower else None
+            )
+            return title, fwd_url, self_mid
         if otype == "user":
             user = origin.get("sender_user") or {}
             name = " ".join(p for p in (user.get("first_name"), user.get("last_name")) if p)
-            return name or user.get("username")
+            return (name or user.get("username") or None), None, None
         if otype == "hidden_user":
-            return str(origin.get("sender_user_name") or "") or None
+            return (str(origin.get("sender_user_name") or "") or None), None, None
         if otype == "chat":
             chat = origin.get("sender_chat") or {}
-            return str(chat.get("title") or "") or None
+            return (str(chat.get("title") or "") or None), None, None
 
     fwd_chat = msg.get("forward_from_chat")
     if isinstance(fwd_chat, dict):
-        return str(fwd_chat.get("title") or fwd_chat.get("username") or "") or None
+        title = str(fwd_chat.get("title") or fwd_chat.get("username") or "") or None
+        username = str(fwd_chat.get("username") or "").strip().lstrip("@")
+        raw_mid = msg.get("forward_from_message_id")
+        fwd_url = f"https://t.me/{username}/{int(raw_mid)}" if username and raw_mid else None
+        self_mid = (
+            int(raw_mid) if username and raw_mid and username.lower() == ch_lower else None
+        )
+        return title, fwd_url, self_mid
     fwd_name = msg.get("forward_sender_name")
     if fwd_name:
-        return str(fwd_name)
-    return None
+        return str(fwd_name), None, None
+    return None, None, None
+
+
+def _format_location_markdown(
+    lat: object,
+    lon: object,
+    *,
+    title: str | None = None,
+    address: str | None = None,
+) -> str:
+    map_url = f"https://www.openstreetmap.org/?mlat={lat}&mlon={lon}#map=16/{lat}/{lon}"
+    lines: list[str] = []
+    if title:
+        lines.append(f"**Location:** {title}")
+    if address:
+        lines.append(address)
+    coord_line = f"Location: `{lat}, {lon}` ([Map]({map_url}))"
+    lines.append(coord_line)
+    return "\n".join(lines)
 
 
 def _pick_largest_thumb(obj: dict[str, Any]) -> str | None:
@@ -231,13 +269,16 @@ def _extract_media(msg: dict[str, Any]) -> list[CanonicalMedia]:
 
     if isinstance(msg.get("audio"), dict):
         au = msg["audio"]
+        performer = str(au.get("performer") or "").strip()
+        title = str(au.get("title") or "").strip()
+        alt = f"{performer} - {title}" if (performer and title) else (title or performer)
         media.append(
             CanonicalMedia(
                 kind="audio",
                 filename=str(au.get("file_name") or f"audio_{msg.get('message_id', 0)}.mp3"),
                 mime_type=str(au.get("mime_type") or "audio/mpeg"),
                 file_size=au.get("file_size"),
-                alt=str(au.get("title") or ""),
+                alt=alt,
                 telegram_file_id=str(au["file_id"]),
                 telegram_file_unique_id=str(au["file_unique_id"]) if au.get("file_unique_id") else None,
             )
@@ -296,30 +337,99 @@ def parse_telegram_message(msg: dict[str, Any], config: Config, *, source: str =
 
     link_opts = msg.get("link_preview_options") or {}
     skip_quote = bool(link_opts.get("is_disabled"))
+    extra_urls: list[str] = []
+    preview_url = str(link_opts.get("url") or "").strip()
+    if preview_url and not skip_quote:
+        extra_urls.append(preview_url)
+
+    reply_msg = msg.get("reply_to_message")
+    reply_to_id = (
+        int(reply_msg["message_id"])
+        if isinstance(reply_msg, dict) and reply_msg.get("message_id")
+        else None
+    )
+    if reply_to_id is None and isinstance(msg.get("external_reply"), dict):
+        ext = msg["external_reply"]
+        origin = ext.get("origin") if isinstance(ext.get("origin"), dict) else {}
+        ext_chat = ext.get("chat") or origin.get("chat") or {}
+        ext_user = str(ext_chat.get("username") or "").strip().lstrip("@")
+        ext_mid = ext.get("message_id") or origin.get("message_id")
+        if ext_user and ext_mid:
+            if ext_user.lower() == config.telegram_channel_username.strip().lstrip("@").lower():
+                reply_to_id = int(ext_mid)
+            elif not skip_quote:
+                extra_urls.append(f"https://t.me/{ext_user}/{int(ext_mid)}")
 
     markdown, quote_url, hashtags = entities_to_markdown(
         raw_text,
         entities,
+        extra_urls=extra_urls,
         skip_quote=skip_quote,
         own_domains=config.own_domains,
         channel_username=config.telegram_channel_username,
     )
 
-    # Fallback notes for poll / location if present without text
+    all_urls = extract_all_urls_from_entities(raw_text, entities, extra_urls=extra_urls)
+    internal_quote_links = extract_channel_post_links(
+        all_urls,
+        channel_username=config.telegram_channel_username,
+        mirror_base_url=config.public_mirror_base_url,
+    )
+
+    reply_quote_markdown: str | None = None
+    quote_obj = msg.get("quote")
+    if isinstance(quote_obj, dict) and str(quote_obj.get("text") or "").strip():
+        q_md, _, _ = entities_to_markdown(
+            str(quote_obj.get("text") or ""),
+            quote_obj.get("entities") or [],
+            skip_quote=True,
+            own_domains=config.own_domains,
+            channel_username=config.telegram_channel_username,
+        )
+        if q_md.strip():
+            reply_quote_markdown = q_md.strip()
+
+    # Fallback notes for poll / venue / location / contact
     if isinstance(msg.get("poll"), dict):
-        poll_q = str(msg["poll"].get("question") or "").strip()
+        poll = msg["poll"]
+        poll_q = str(poll.get("question") or "").strip()
         if poll_q:
             note = f"**Poll:** {poll_q}"
+            opts = [
+                str(opt.get("text") or "").strip()
+                for opt in (poll.get("options") or [])
+                if isinstance(opt, dict) and str(opt.get("text") or "").strip()
+            ]
+            if opts:
+                note = note + "\n\n" + "\n".join(f"- {o}" for o in opts)
+            markdown = f"{markdown}\n\n{note}".strip() if markdown else note
+    elif isinstance(msg.get("venue"), dict):
+        venue = msg["venue"]
+        loc = venue.get("location") or {}
+        lat, lon = loc.get("latitude"), loc.get("longitude")
+        if lat is not None and lon is not None:
+            note = _format_location_markdown(
+                lat,
+                lon,
+                title=str(venue.get("title") or "").strip() or None,
+                address=str(venue.get("address") or "").strip() or None,
+            )
             markdown = f"{markdown}\n\n{note}".strip() if markdown else note
     elif isinstance(msg.get("location"), dict):
         loc = msg["location"]
         lat, lon = loc.get("latitude"), loc.get("longitude")
         if lat is not None and lon is not None:
-            note = f"Location: `{lat}, {lon}`"
+            note = _format_location_markdown(lat, lon)
             markdown = f"{markdown}\n\n{note}".strip() if markdown else note
+    elif isinstance(msg.get("contact"), dict) and not markdown:
+        contact = msg["contact"]
+        name = " ".join(
+            p for p in (str(contact.get("first_name") or "").strip(), str(contact.get("last_name") or "").strip()) if p
+        )
+        if name:
+            markdown = f"**Contact:** {name}"
 
-    reply_msg = msg.get("reply_to_message")
-    reply_to_id = int(reply_msg["message_id"]) if isinstance(reply_msg, dict) and reply_msg.get("message_id") else None
+    fwd_name, fwd_url, fwd_msg_id = _format_forward_origin(msg, config.telegram_channel_username)
 
     return CanonicalPost(
         msg_ids=[msg_id],
@@ -329,8 +439,12 @@ def parse_telegram_message(msg: dict[str, Any], config: Config, *, source: str =
         markdown=markdown,
         quote_url=quote_url,
         reply_to_msg_id=reply_to_id,
+        reply_quote_markdown=reply_quote_markdown,
+        internal_quote_links=internal_quote_links,
         media=_extract_media(msg),
-        forwarded_from=_format_forward_origin(msg),
+        forwarded_from=fwd_name,
+        forwarded_from_url=fwd_url,
+        forwarded_from_msg_id=fwd_msg_id,
         raw_hashtags=hashtags,
         source=source,
     )
@@ -345,10 +459,15 @@ def merge_album_posts(posts: list[CanonicalPost]) -> CanonicalPost:
     msg_ids: list[int] = []
     media: list[CanonicalMedia] = []
     hashtags: list[str] = []
+    internal_links: list[tuple[str, int]] = []
+    seen_internal: set[str] = set()
     markdown = ""
     quote_url = None
     reply_to_msg_id = None
+    reply_quote_markdown = None
     forwarded_from = None
+    forwarded_from_url = None
+    forwarded_from_msg_id = None
     has_unsupported = False
 
     for post in ordered:
@@ -361,8 +480,18 @@ def merge_album_posts(posts: list[CanonicalPost]) -> CanonicalPost:
             quote_url = post.quote_url
         if reply_to_msg_id is None and post.reply_to_msg_id is not None:
             reply_to_msg_id = post.reply_to_msg_id
+        if reply_quote_markdown is None and post.reply_quote_markdown:
+            reply_quote_markdown = post.reply_quote_markdown
         if forwarded_from is None and post.forwarded_from:
             forwarded_from = post.forwarded_from
+        if forwarded_from_url is None and post.forwarded_from_url:
+            forwarded_from_url = post.forwarded_from_url
+        if forwarded_from_msg_id is None and post.forwarded_from_msg_id is not None:
+            forwarded_from_msg_id = post.forwarded_from_msg_id
+        for link in post.internal_quote_links:
+            if link[0] not in seen_internal:
+                seen_internal.add(link[0])
+                internal_links.append(link)
         for tag in post.raw_hashtags:
             if tag not in hashtags:
                 hashtags.append(tag)
@@ -377,8 +506,12 @@ def merge_album_posts(posts: list[CanonicalPost]) -> CanonicalPost:
         markdown=markdown,
         quote_url=quote_url,
         reply_to_msg_id=reply_to_msg_id,
+        reply_quote_markdown=reply_quote_markdown,
+        internal_quote_links=internal_links,
         media=media[:_MAX_ATOLL_MEDIA],
         forwarded_from=forwarded_from,
+        forwarded_from_url=forwarded_from_url,
+        forwarded_from_msg_id=forwarded_from_msg_id,
         has_unsupported_media=has_unsupported,
         raw_hashtags=hashtags,
         source=first.source,
