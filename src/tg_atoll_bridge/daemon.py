@@ -271,6 +271,7 @@ class BridgeDaemon:
             min_id=self.config.auto_backfill_min_id,
             own_domains=self.config.own_domains,
             mirror_base_url=self.config.public_mirror_base_url,
+            atoll_base_url=self.config.atoll_base_url,
             page_delay=0.2,
         )
         if self.config.auto_backfill_limit is not None and self.config.auto_backfill_limit >= 0:

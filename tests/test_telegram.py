@@ -98,6 +98,84 @@ def test_parse_external_reply_and_custom_link_preview() -> None:
     assert disabled_preview.quote_url is None
 
 
+def test_parse_preview_priority_and_own_atoll_post_quote() -> None:
+    cfg = _cfg()
+    second_preview = parse_telegram_message(
+        {
+            "message_id": 205,
+            "date": 1700000000,
+            "text": "First https://first.example then https://second.example",
+            "link_preview_options": {"url": "https://second.example"},
+        },
+        cfg,
+    )
+    assert second_preview.quote_url == "https://second.example"
+
+    ext_over_body = parse_telegram_message(
+        {
+            "message_id": 206,
+            "date": 1700000000,
+            "text": "See https://body.example",
+            "external_reply": {"chat": {"username": "other_ch"}, "message_id": 7},
+        },
+        cfg,
+    )
+    assert ext_over_body.quote_url == "https://t.me/other_ch/7"
+
+    preview_over_ext = parse_telegram_message(
+        {
+            "message_id": 207,
+            "date": 1700000000,
+            "text": "See https://body.example",
+            "link_preview_options": {"url": "https://chosen.example"},
+            "external_reply": {"chat": {"username": "other_ch"}, "message_id": 7},
+        },
+        cfg,
+    )
+    assert preview_over_ext.quote_url == "https://chosen.example"
+
+    own_atoll = parse_telegram_message(
+        {
+            "message_id": 208,
+            "date": 1700000000,
+            "text": "Follow up on https://atoll.example.com/posts/note_1",
+        },
+        cfg,
+    )
+    assert own_atoll.quote_url == "https://atoll.example.com/posts/note_1"
+
+    own_atoll_disabled = parse_telegram_message(
+        {
+            "message_id": 209,
+            "date": 1700000000,
+            "text": "Follow up on https://atoll.example.com/posts/note_1",
+            "link_preview_options": {"is_disabled": True},
+        },
+        cfg,
+    )
+    assert own_atoll_disabled.quote_url is None
+
+    own_home = parse_telegram_message(
+        {
+            "message_id": 212,
+            "date": 1700000000,
+            "text": "Home https://atoll.example.com/",
+        },
+        cfg,
+    )
+    assert own_home.quote_url is None
+
+    unmapped_mirror = parse_telegram_message(
+        {
+            "message_id": 213,
+            "date": 1700000000,
+            "text": "Mirror https://notes.example.com/posts/99",
+        },
+        cfg,
+    )
+    assert unmapped_mirror.quote_url is None
+
+
 def test_parse_forward_origin_urls_and_self_forward() -> None:
     cfg = _cfg()
     ext_fwd = parse_telegram_message(

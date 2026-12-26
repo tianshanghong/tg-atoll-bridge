@@ -689,4 +689,44 @@ async def test_reply_from_owner_dm_includes_partial_quote_and_quote_refs(tmp_pat
         ]
 
 
+async def test_edit_prevents_self_quote_loop_but_allows_other_own_atoll_post(tmp_path: Path) -> None:
+    cfg = _cfg(tmp_path)
+    fake_atoll = _FakeAtoll()
+    loader = _FakeMediaLoader(None)
+
+    with Store(cfg.db_path) as store:
+        store.record_synced_post(
+            msg_ids=[30],
+            media_group_id=None,
+            atoll_url="https://atoll.example.com/posts/self123",
+            content_hash="old-hash",
+            media_ids=[],
+            source="live",
+            published_at="2026-04-06T00:00:00Z",
+        )
+        engine = SyncEngine(cfg, store, fake_atoll, media_loader=loader)  # type: ignore[arg-type]
+
+        self_edit = CanonicalPost(
+            msg_ids=[30],
+            primary_msg_id=30,
+            published_at="2026-04-06T00:00:00Z",
+            markdown="Self ref https://atoll.example.com/posts/self123",
+            quote_url="https://atoll.example.com/posts/self123",
+        )
+        r1 = await engine.sync_post(self_edit, update_existing=True)
+        assert r1.status == "updated"
+        assert fake_atoll.updates[0]["quotes"] == []
+
+        other_edit = CanonicalPost(
+            msg_ids=[30],
+            primary_msg_id=30,
+            published_at="2026-04-06T00:00:00Z",
+            markdown="Other ref https://atoll.example.com/posts/other456",
+            quote_url="https://atoll.example.com/posts/other456",
+        )
+        r2 = await engine.sync_post(other_edit, update_existing=True)
+        assert r2.status == "updated"
+        assert fake_atoll.updates[1]["quotes"] == ["https://atoll.example.com/posts/other456"]
+
+
 

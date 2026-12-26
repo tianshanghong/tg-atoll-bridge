@@ -112,6 +112,8 @@ def format_notification_dm(notification: dict[str, Any]) -> tuple[str, str | Non
                 lines.append(f"On: {target['url']}")
 
         group = notification.get("group")
+        if not isinstance(group, dict) and isinstance(post, dict):
+            group = post.get("group")
         if isinstance(group, dict):
             gname = str(group.get("name") or "").strip()
             gurl = str(group.get("url") or "").strip()

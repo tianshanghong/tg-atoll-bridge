@@ -135,3 +135,36 @@ def test_load_export_history_quotes_internal_links_polls_and_locations(tmp_path:
     assert "**Location:** Cafe" in p12.markdown
     assert "1 Main St" in p12.markdown
     assert "40.71, -74.0" in p12.markdown
+
+
+def test_load_export_history_allows_own_atoll_post_quote_but_skips_mirror(tmp_path: Path) -> None:
+    export = {
+        "messages": [
+            {
+                "id": 20,
+                "type": "message",
+                "date_unixtime": "1700002000",
+                "text": "Own https://atoll.example.com/posts/note_9",
+            },
+            {
+                "id": 21,
+                "type": "message",
+                "date_unixtime": "1700002100",
+                "text": "Mirror https://notes.example.com/posts/99",
+            },
+        ]
+    }
+    json_path = tmp_path / "own_quote.json"
+    json_path.write_text(json.dumps(export), encoding="utf-8")
+
+    posts = load_export_history(
+        json_path,
+        own_domains={"atoll.example.com", "notes.example.com"},
+        channel_username="my_channel",
+        mirror_base_url="https://notes.example.com",
+        atoll_base_url="https://atoll.example.com",
+    )
+    assert [p.quote_url for p in posts] == [
+        "https://atoll.example.com/posts/note_9",
+        None,
+    ]

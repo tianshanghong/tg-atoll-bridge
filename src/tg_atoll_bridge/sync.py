@@ -261,14 +261,21 @@ class SyncEngine:
         return notes
 
     def _resolve_internal_references(
-        self, post: CanonicalPost, reply_url: str | None
+        self,
+        post: CanonicalPost,
+        reply_url: str | None,
+        *,
+        self_atoll_url: str | None = None,
     ) -> tuple[dict[str, str], list[str], str | None]:
         url_rewrites: dict[str, str] = {}
         quote_urls: list[str] = []
         self_ids = set(post.msg_ids)
+        self_norm = self_atoll_url.rstrip("/") if self_atoll_url else None
 
         def _add_quote(url: str | None) -> None:
             if not url or url == reply_url or url in quote_urls:
+                return
+            if self_norm and url.rstrip("/") == self_norm:
                 return
             quote_urls.append(url)
 
@@ -410,7 +417,9 @@ class SyncEngine:
 
         reply_url = self._resolve_reply_url(post)
         url_rewrites, quote_urls, resolved_fwd_url = self._resolve_internal_references(
-            post, reply_url
+            post,
+            reply_url,
+            self_atoll_url=existing.atoll_url if existing is not None else None,
         )
         fingerprints = [m.fingerprint() for m in post.media]
         media_fp = "|".join(fingerprints)

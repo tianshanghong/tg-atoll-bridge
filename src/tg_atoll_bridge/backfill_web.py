@@ -199,6 +199,7 @@ def parse_web_page(
     *,
     own_domains: set[str] | None = None,
     mirror_base_url: str | None = None,
+    atoll_base_url: str | None = None,
 ) -> list[CanonicalPost]:
     soup = BeautifulSoup(html, "html.parser")
     channel_lower = channel_username.strip().lstrip("@").lower()
@@ -237,6 +238,7 @@ def parse_web_page(
             extra_urls=preview_urls,
             own_domains=own_domains,
             channel_username=channel_username,
+            atoll_base_url=atoll_base_url,
         )
         poll_md = _extract_poll_markdown(block)
         if poll_md:
@@ -283,6 +285,7 @@ async def fetch_channel_history(
     max_pages: int = 200,
     own_domains: set[str] | None = None,
     mirror_base_url: str | None = None,
+    atoll_base_url: str | None = None,
     transport: httpx.AsyncBaseTransport | None = None,
 ) -> list[CanonicalPost]:
     channel = channel_username.strip().lstrip("@")
@@ -304,6 +307,7 @@ async def fetch_channel_history(
                 channel,
                 own_domains=own_domains,
                 mirror_base_url=mirror_base_url,
+                atoll_base_url=atoll_base_url,
             )
             if not page_posts:
                 break

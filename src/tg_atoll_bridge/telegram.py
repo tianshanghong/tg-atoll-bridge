@@ -375,6 +375,7 @@ def parse_telegram_message(msg: dict[str, Any], config: Config, *, source: str =
         skip_quote=skip_quote,
         own_domains=config.own_domains,
         channel_username=config.telegram_channel_username,
+        atoll_base_url=config.atoll_base_url,
     )
 
     all_urls = extract_all_urls_from_entities(raw_text, entities, extra_urls=extra_urls)

@@ -137,6 +137,21 @@ def test_format_notification_dm_nested_reactors_private_overflow_excerpt_and_gro
     assert out_url == "https://blog.example/post"
     assert "On: https://atoll.example.com/p/7" in out_txt
 
+    # Mention inside a group puts group metadata under post.group instead of top-level group.
+    grp_men_txt, grp_men_url = format_notification_dm(
+        {
+            "kind": "mention",
+            "actor": {"domain": "alice.example"},
+            "post": {
+                "url": "https://alice.example/posts/m1",
+                "content": "Hi there",
+                "group": {"url": "https://owner.example/groups/builders", "name": "Builders"},
+            },
+        }
+    )
+    assert grp_men_url == "https://alice.example/posts/m1"
+    assert "Group: Builders (https://owner.example/groups/builders)" in grp_men_txt
+
 
 async def test_notification_relay_seed_renotify_and_register_targets(tmp_path: Path) -> None:
     batches = [

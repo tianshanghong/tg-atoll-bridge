@@ -191,3 +191,65 @@ def test_parse_web_page_skips_service_messages() -> None:
     posts = parse_web_page(html, "my_channel")
     assert [p.primary_msg_id for p in posts] == [6]
 
+
+@respx.mock
+async def test_web_preview_priority_and_own_atoll_post_quote() -> None:
+    html = """
+<html><body>
+<div class="tgme_widget_message" data-post="my_channel/30">
+  <div class="tgme_widget_message_text js-message_text">
+    First <a href="https://first.example">one</a> then <a href="https://second.example">two</a>
+  </div>
+  <a class="tgme_widget_message_link_preview" href="https://second.example"></a>
+  <div class="tgme_widget_message_footer">
+    <time datetime="2026-01-08T00:00:00+00:00"></time>
+  </div>
+</div>
+<div class="tgme_widget_message" data-post="my_channel/31">
+  <div class="tgme_widget_message_text js-message_text">
+    Self <a href="https://atoll.example.com/posts/note_9">post</a>
+  </div>
+  <div class="tgme_widget_message_footer">
+    <time datetime="2026-01-08T00:01:00+00:00"></time>
+  </div>
+</div>
+<div class="tgme_widget_message" data-post="my_channel/32">
+  <div class="tgme_widget_message_text js-message_text">
+    Mirror <a href="https://notes.example.com/posts/99">post</a> and <a href="https://atoll.example.com/">home</a>
+  </div>
+  <div class="tgme_widget_message_footer">
+    <time datetime="2026-01-08T00:02:00+00:00"></time>
+  </div>
+</div>
+</body></html>
+"""
+    own_domains = {"notes.example.com", "atoll.example.com"}
+    atoll_base = "https://atoll.example.com"
+
+    direct = parse_web_page(
+        html,
+        "my_channel",
+        own_domains=own_domains,
+        mirror_base_url="https://notes.example.com",
+        atoll_base_url=atoll_base,
+    )
+    assert [p.quote_url for p in direct] == [
+        "https://second.example",
+        "https://atoll.example.com/posts/note_9",
+        None,
+    ]
+
+    respx.get("https://t.me/s/my_channel").mock(return_value=httpx.Response(200, text=html))
+    fetched = await fetch_channel_history(
+        "my_channel",
+        own_domains=own_domains,
+        mirror_base_url="https://notes.example.com",
+        atoll_base_url=atoll_base,
+        page_delay=0.0,
+    )
+    assert [p.quote_url for p in fetched] == [
+        "https://second.example",
+        "https://atoll.example.com/posts/note_9",
+        None,
+    ]
+

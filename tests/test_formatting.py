@@ -336,3 +336,101 @@ def test_atoll_domain_mention_links_unwrap_across_all_parsers() -> None:
     assert ws_quote is None
 
 
+def test_extra_urls_prioritized_and_own_atoll_post_quote_allowed() -> None:
+    from tg_atoll_bridge.formatting import (
+        extract_all_urls_from_entities,
+        extract_all_urls_from_web_html,
+    )
+
+    body = "First https://first.example then https://second.example"
+    extra = ["https://chosen.example/article"]
+    desktop = [{"type": "plain", "text": body}]
+    html = BeautifulSoup(
+        'First <a href="https://first.example">one</a> then <a href="https://second.example">two</a>',
+        "html.parser",
+    )
+
+    assert extract_all_urls_from_entities(body, [], extra_urls=extra)[0] == extra[0]
+    assert extract_all_urls_from_web_html(html, extra_urls=extra)[0] == extra[0]
+    for label, res in [
+        ("entities", entities_to_markdown(body, [], extra_urls=extra)),
+        ("desktop", desktop_text_to_markdown(None, desktop, extra_urls=extra)),
+        ("web", web_html_to_markdown(html, extra_urls=extra)),
+    ]:
+        assert res[1] == extra[0], label
+
+    own_domains = {"atoll.example.com", "notes.example.com"}
+    atoll_base = "https://atoll.example.com"
+
+    for allowed_url in (
+        "https://atoll.example.com/posts/abc_123",
+        "https://atoll.example.com/posts/abc_123/",
+    ):
+        for label, res in [
+            (
+                "entities",
+                entities_to_markdown(
+                    f"See {allowed_url}",
+                    [],
+                    own_domains=own_domains,
+                    atoll_base_url=atoll_base,
+                ),
+            ),
+            (
+                "desktop",
+                desktop_text_to_markdown(
+                    f"See {allowed_url}",
+                    None,
+                    own_domains=own_domains,
+                    atoll_base_url=atoll_base,
+                ),
+            ),
+            (
+                "web",
+                web_html_to_markdown(
+                    BeautifulSoup(f'See <a href="{allowed_url}">post</a>', "html.parser"),
+                    own_domains=own_domains,
+                    atoll_base_url=atoll_base,
+                ),
+            ),
+        ]:
+            assert res[1] == allowed_url, (label, allowed_url)
+
+    for rejected_url in (
+        "https://atoll.example.com/",
+        "https://atoll.example.com/groups/foo",
+        "https://atoll.example.com/collections/bar",
+        "https://atoll.example.com/posts/abc_123/extra",
+        "https://notes.example.com/posts/999",
+    ):
+        for label, res in [
+            (
+                "entities",
+                entities_to_markdown(
+                    f"See {rejected_url}",
+                    [],
+                    own_domains=own_domains,
+                    atoll_base_url=atoll_base,
+                ),
+            ),
+            (
+                "desktop",
+                desktop_text_to_markdown(
+                    f"See {rejected_url}",
+                    None,
+                    own_domains=own_domains,
+                    atoll_base_url=atoll_base,
+                ),
+            ),
+            (
+                "web",
+                web_html_to_markdown(
+                    BeautifulSoup(f'See <a href="{rejected_url}">x</a>', "html.parser"),
+                    own_domains=own_domains,
+                    atoll_base_url=atoll_base,
+                ),
+            ),
+        ]:
+            assert res[1] is None, (label, rejected_url, res[1])
+
+

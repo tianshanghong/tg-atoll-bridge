@@ -181,6 +181,7 @@ def load_export_history(
     own_domains: set[str] | None = None,
     channel_username: str | None = None,
     mirror_base_url: str | None = None,
+    atoll_base_url: str | None = None,
 ) -> list[CanonicalPost]:
     data = json.loads(export_json_path.read_text(encoding="utf-8"))
     messages = data.get("messages") or []
@@ -199,6 +200,7 @@ def load_export_history(
             msg.get("text_entities"),
             own_domains=own_domains,
             channel_username=channel_username,
+            atoll_base_url=atoll_base_url,
         )
         all_urls = extract_all_urls_from_desktop(msg.get("text"), msg.get("text_entities"))
         internal_quote_links = extract_channel_post_links(

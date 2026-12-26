@@ -10,6 +10,7 @@ from bs4 import BeautifulSoup, NavigableString, Tag
 _URL_RE = re.compile(r"https?://[^\s<>()\[\]\"']+")
 _HASHTAG_RE = re.compile(r"(?<!\w)#[^\s#.,;:!?()\[\]{}\"'<>`*~]+", re.UNICODE)
 _BACKTICK_RUN_RE = re.compile(r"`+")
+_ATOLL_POST_PATH_RE = re.compile(r"^/posts/[A-Za-z0-9_-]{1,64}$")
 _DOMAIN_MENTION_RE = re.compile(
     r"^@((?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z]{2,63})$",
     re.IGNORECASE,
@@ -68,15 +69,38 @@ def format_blockquote(markdown: str) -> str:
     return "\n".join(f"> {line}" if line else ">" for line in lines)
 
 
+def _is_own_atoll_post_url(url: str, atoll_base_url: str | None) -> bool:
+    if not atoll_base_url:
+        return False
+    base = urlparse(atoll_base_url.strip().rstrip("/"))
+    if base.scheme not in {"http", "https"} or not base.hostname:
+        return False
+    parsed = urlparse(url)
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        return False
+    if parsed.hostname.lower() != base.hostname.lower():
+        return False
+    path = parsed.path
+    base_path = base.path.rstrip("/")
+    if base_path:
+        if not path.startswith(base_path):
+            return False
+        path = path[len(base_path) :]
+    return _ATOLL_POST_PATH_RE.match(path.rstrip("/")) is not None
+
+
 def _is_external_quote_candidate(
     url: str,
     *,
     own_domains: set[str] | None = None,
     channel_username: str | None = None,
+    atoll_base_url: str | None = None,
 ) -> bool:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"} or not parsed.hostname:
         return False
+    if _is_own_atoll_post_url(url, atoll_base_url):
+        return True
     host = parsed.hostname.lower()
     if own_domains and host in own_domains:
         return False
@@ -161,11 +185,15 @@ def extract_quote_url(
     *,
     own_domains: set[str] | None = None,
     channel_username: str | None = None,
+    atoll_base_url: str | None = None,
 ) -> str | None:
     for raw in candidates:
         url = _clean_url(raw.strip())
         if _is_external_quote_candidate(
-            url, own_domains=own_domains, channel_username=channel_username
+            url,
+            own_domains=own_domains,
+            channel_username=channel_username,
+            atoll_base_url=atoll_base_url,
         ):
             return url
     return None
@@ -257,7 +285,8 @@ def _collect_entity_urls(
     *,
     extra_urls: Iterable[str] = (),
 ) -> list[str]:
-    urls: list[str] = []
+    # Explicit preview / external-reply URLs take precedence over body links.
+    urls = [str(u).strip() for u in extra_urls if str(u).strip()]
     if text:
         raw = text.encode("utf-16-le")
         total_units = len(raw) // 2
@@ -275,7 +304,6 @@ def _collect_entity_urls(
             elif etype == "url":
                 urls.append(_utf16_slice(raw, offset, end).strip())
         urls.extend(_URL_RE.findall(text))
-    urls.extend(str(u).strip() for u in extra_urls if str(u).strip())
     return urls
 
 
@@ -296,6 +324,7 @@ def entities_to_markdown(
     skip_quote: bool = False,
     own_domains: set[str] | None = None,
     channel_username: str | None = None,
+    atoll_base_url: str | None = None,
 ) -> tuple[str, str | None, list[str]]:
     """Convert Telegram text + UTF-16 offset entities into Markdown.
 
@@ -306,7 +335,10 @@ def entities_to_markdown(
             None
             if skip_quote
             else extract_quote_url(
-                extra_urls, own_domains=own_domains, channel_username=channel_username
+                extra_urls,
+                own_domains=own_domains,
+                channel_username=channel_username,
+                atoll_base_url=atoll_base_url,
             )
         )
         return "", quote_url, []
@@ -435,7 +467,10 @@ def entities_to_markdown(
         None
         if skip_quote
         else extract_quote_url(
-            url_candidates, own_domains=own_domains, channel_username=channel_username
+            url_candidates,
+            own_domains=own_domains,
+            channel_username=channel_username,
+            atoll_base_url=atoll_base_url,
         )
     )
     return md, quote_url, hashtags
@@ -499,6 +534,7 @@ def desktop_text_to_markdown(
     skip_quote: bool = False,
     own_domains: set[str] | None = None,
     channel_username: str | None = None,
+    atoll_base_url: str | None = None,
 ) -> tuple[str, str | None, list[str]]:
     """Convert Telegram Desktop export ``text`` / ``text_entities`` into Markdown."""
     text, entities = _desktop_parts_to_text_entities(text_field, text_entities)
@@ -511,6 +547,7 @@ def desktop_text_to_markdown(
         skip_quote=skip_quote,
         own_domains=own_domains,
         channel_username=channel_username,
+        atoll_base_url=atoll_base_url,
     )
 
 
@@ -596,13 +633,12 @@ def extract_all_urls_from_web_html(
     *,
     extra_urls: Iterable[str] = (),
 ) -> list[str]:
+    url_candidates = [str(u).strip() for u in extra_urls if str(u).strip()]
     if tag is None:
-        return [str(u).strip() for u in extra_urls if str(u).strip()]
+        return url_candidates
     root: Tag = BeautifulSoup(tag, "html.parser") if isinstance(tag, str) else tag
-    url_candidates: list[str] = []
     md = "".join(_node_to_markdown(child, url_candidates) for child in root.children)
     url_candidates.extend(_URL_RE.findall(md))
-    url_candidates.extend(str(u).strip() for u in extra_urls if str(u).strip())
     return url_candidates
 
 
@@ -613,25 +649,28 @@ def web_html_to_markdown(
     skip_quote: bool = False,
     own_domains: set[str] | None = None,
     channel_username: str | None = None,
+    atoll_base_url: str | None = None,
 ) -> tuple[str, str | None, list[str]]:
     """Convert a Telegram web widget message text HTML element to Markdown."""
+    # Explicit preview URLs take precedence over links embedded in body HTML.
+    url_candidates = [str(u).strip() for u in extra_urls if str(u).strip()]
     if tag is None:
         md = ""
-        url_candidates: list[str] = list(extra_urls)
     else:
         root: Tag = BeautifulSoup(tag, "html.parser") if isinstance(tag, str) else tag
-        url_candidates = []
         md = "".join(_node_to_markdown(child, url_candidates) for child in root.children)
         md = re.sub(r"\n{3,}", "\n\n", md).strip()
         url_candidates.extend(_URL_RE.findall(md))
-        url_candidates.extend(extra_urls)
 
     hashtags = extract_hashtags(md)
     quote_url = (
         None
         if skip_quote
         else extract_quote_url(
-            url_candidates, own_domains=own_domains, channel_username=channel_username
+            url_candidates,
+            own_domains=own_domains,
+            channel_username=channel_username,
+            atoll_base_url=atoll_base_url,
         )
     )
     return md, quote_url, hashtags
