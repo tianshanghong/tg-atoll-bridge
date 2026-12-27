@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "tg-atoll-bridge"
-version = "0.1.0"
+version = "0.1.2"
 description = "One-way Telegram channel to Atoll bridge with idempotent backfill and owner DM reply support."
 readme = "README.md"
 license = { file = "LICENSE" }

@@ -151,3 +151,13 @@ def test_auto_backfill_config_parsing_and_validation() -> None:
     with pytest.raises(ValueError, match="AUTO_BACKFILL_ON_START"):
         Config.from_env(require_bot=False, env={**base, "AUTO_BACKFILL_ON_START": "ftp"})
 
+
+def test_package_version_matches_pyproject() -> None:
+    import tomllib
+
+    import tg_atoll_bridge
+
+    pyproject = Path(__file__).resolve().parents[1] / "pyproject.toml"
+    expected = tomllib.loads(pyproject.read_text(encoding="utf-8"))["project"]["version"]
+    assert tg_atoll_bridge.__version__ == expected
+
