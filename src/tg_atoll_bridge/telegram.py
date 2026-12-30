@@ -12,8 +12,10 @@ from tg_atoll_bridge.formatting import (
     entities_to_markdown,
     extract_all_urls_from_entities,
     extract_channel_post_links,
+    extract_quote_url,
 )
 from tg_atoll_bridge.models import CanonicalMedia, CanonicalPost
+from tg_atoll_bridge.rich_message import rich_message_to_markdown
 
 log = logging.getLogger(__name__)
 
@@ -62,7 +64,9 @@ class TelegramClient:
         try:
             resp = await self._client.post(url, json=json_body or {})
         except httpx.HTTPError as exc:
-            raise TelegramError(f"Telegram API {method} failed: {redact_bot_token(str(exc))}") from exc
+            detail = redact_bot_token(str(exc)).strip()
+            msg = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
+            raise TelegramError(f"Telegram API {method} failed: {msg}") from exc
 
         try:
             payload = resp.json()
@@ -109,8 +113,10 @@ class TelegramClient:
             resp.raise_for_status()
             return resp.content
         except httpx.HTTPError as exc:
+            detail = redact_bot_token(str(exc)).strip()
+            msg = f"{type(exc).__name__}: {detail}" if detail else type(exc).__name__
             raise TelegramError(
-                f"Failed downloading Telegram file {file_path}: {redact_bot_token(str(exc))}"
+                f"Failed downloading Telegram file {file_path}: {msg}"
             ) from exc
 
     async def send_message(
@@ -331,6 +337,54 @@ def _extract_media(msg: dict[str, Any]) -> list[CanonicalMedia]:
     return media
 
 
+def _parse_checklist(
+    checklist: dict[str, Any],
+    config: Config,
+) -> tuple[str, list[str], list[str]]:
+    title_md, _, title_tags = entities_to_markdown(
+        str(checklist.get("title") or ""),
+        checklist.get("title_entities") or [],
+        skip_quote=True,
+        own_domains=config.own_domains,
+        channel_username=config.telegram_channel_username,
+        atoll_base_url=config.atoll_base_url,
+    )
+    all_urls = extract_all_urls_from_entities(
+        str(checklist.get("title") or ""),
+        checklist.get("title_entities") or [],
+    )
+    hashtags = list(title_tags)
+
+    task_lines: list[str] = []
+    for task in checklist.get("tasks") or []:
+        if not isinstance(task, dict):
+            continue
+        t_text = str(task.get("text") or "")
+        t_ents = task.get("text_entities") or []
+        t_md, _, t_tags = entities_to_markdown(
+            t_text,
+            t_ents,
+            skip_quote=True,
+            own_domains=config.own_domains,
+            channel_username=config.telegram_channel_username,
+            atoll_base_url=config.atoll_base_url,
+        )
+        all_urls.extend(extract_all_urls_from_entities(t_text, t_ents))
+        for tag in t_tags:
+            if tag not in hashtags:
+                hashtags.append(tag)
+        if t_md:
+            box = "[x]" if task.get("completion_date") else "[ ]"
+            task_lines.append(f"- {box} {t_md}")
+
+    sections: list[str] = []
+    if title_md:
+        sections.append(title_md)
+    if task_lines:
+        sections.append("\n".join(task_lines))
+    return "\n\n".join(sections).strip(), all_urls, hashtags
+
+
 def parse_telegram_message(msg: dict[str, Any], config: Config, *, source: str = "live") -> CanonicalPost:
     msg_id = int(msg["message_id"])
     ts = int(msg.get("date") or 0)
@@ -368,17 +422,48 @@ def parse_telegram_message(msg: dict[str, Any], config: Config, *, source: str =
             elif not skip_quote:
                 extra_urls.append(f"https://t.me/{ext_user}/{int(ext_mid)}")
 
-    markdown, quote_url, hashtags = entities_to_markdown(
-        raw_text,
-        entities,
-        extra_urls=extra_urls,
-        skip_quote=skip_quote,
-        own_domains=config.own_domains,
-        channel_username=config.telegram_channel_username,
-        atoll_base_url=config.atoll_base_url,
-    )
+    rich_media: list[CanonicalMedia] = []
+    rich_msg = msg.get("rich_message")
+    if isinstance(rich_msg, dict) and rich_msg.get("blocks"):
+        markdown, quote_url, hashtags, all_urls, rich_media = rich_message_to_markdown(
+            rich_msg,
+            msg_id=msg_id,
+            extra_urls=extra_urls,
+            skip_quote=skip_quote,
+            own_domains=config.own_domains,
+            channel_username=config.telegram_channel_username,
+            atoll_base_url=config.atoll_base_url,
+            location_formatter=_format_location_markdown,
+            media_extractor=_extract_media,
+        )
+    else:
+        markdown, quote_url, hashtags = entities_to_markdown(
+            raw_text,
+            entities,
+            extra_urls=extra_urls,
+            skip_quote=skip_quote,
+            own_domains=config.own_domains,
+            channel_username=config.telegram_channel_username,
+            atoll_base_url=config.atoll_base_url,
+        )
+        all_urls = extract_all_urls_from_entities(raw_text, entities, extra_urls=extra_urls)
 
-    all_urls = extract_all_urls_from_entities(raw_text, entities, extra_urls=extra_urls)
+        if isinstance(msg.get("checklist"), dict):
+            cl_md, cl_urls, cl_tags = _parse_checklist(msg["checklist"], config)
+            if cl_md:
+                markdown = f"{markdown}\n\n{cl_md}".strip() if markdown else cl_md
+            all_urls.extend(cl_urls)
+            for tag in cl_tags:
+                if tag not in hashtags:
+                    hashtags.append(tag)
+            if not skip_quote and quote_url is None:
+                quote_url = extract_quote_url(
+                    all_urls,
+                    own_domains=config.own_domains,
+                    channel_username=config.telegram_channel_username,
+                    atoll_base_url=config.atoll_base_url,
+                )
+
     internal_quote_links = extract_channel_post_links(
         all_urls,
         channel_username=config.telegram_channel_username,
@@ -440,6 +525,7 @@ def parse_telegram_message(msg: dict[str, Any], config: Config, *, source: str =
 
     fwd_name, fwd_url, fwd_msg_id = _format_forward_origin(msg, config.telegram_channel_username)
 
+    media = [*rich_media, *_extract_media(msg)]
     return CanonicalPost(
         msg_ids=[msg_id],
         primary_msg_id=msg_id,
@@ -450,7 +536,7 @@ def parse_telegram_message(msg: dict[str, Any], config: Config, *, source: str =
         reply_to_msg_id=reply_to_id,
         reply_quote_markdown=reply_quote_markdown,
         internal_quote_links=internal_quote_links,
-        media=_extract_media(msg),
+        media=media,
         forwarded_from=fwd_name,
         forwarded_from_url=fwd_url,
         forwarded_from_msg_id=fwd_msg_id,

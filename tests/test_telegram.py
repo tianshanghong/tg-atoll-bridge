@@ -359,6 +359,14 @@ async def test_bot_token_redaction_in_errors_and_logging() -> None:
             assert token not in str(exc_dl.value)
             assert "<REDACTED>" in str(exc_dl.value)
 
+        respx.post(f"https://api.telegram.org/bot{token}/getMe").mock(
+            side_effect=httpx.ReadTimeout("")
+        )
+        async with TelegramClient(token) as client:
+            with pytest.raises(TelegramError) as exc_to:
+                await client.get_me()
+            assert str(exc_to.value) == "Telegram API getMe failed: ReadTimeout"
+
     _setup_logging("INFO")
     assert logging.getLogger("httpx").level >= logging.WARNING
     assert logging.getLogger("httpcore").level >= logging.WARNING

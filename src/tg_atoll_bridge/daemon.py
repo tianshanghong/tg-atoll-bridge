@@ -25,6 +25,21 @@ log = logging.getLogger(__name__)
 __all__ = ["BridgeDaemon", "format_notification_dm"]
 
 
+_BOILERPLATE_MSG_KEYS = frozenset(
+    {
+        "message_id",
+        "date",
+        "chat",
+        "sender_chat",
+        "author_signature",
+        "message_thread_id",
+        "edit_date",
+        "has_protected_content",
+        "is_automatic_forward",
+    }
+)
+
+
 def _is_permanent_atoll_error(exc: Exception) -> bool:
     return isinstance(exc, AtollError) and exc.status_code is not None and 400 <= exc.status_code < 500
 
@@ -144,7 +159,16 @@ class BridgeDaemon:
             return False
 
         res = await self.sync_engine.sync_post(post)
-        log.info("Channel post %d -> %s %s", post.primary_msg_id, res.status, res.atoll_url or "")
+        if res.status == "skipped_empty":
+            extra_keys = sorted(k for k in msg if k not in _BOILERPLATE_MSG_KEYS)
+            log.info(
+                "Channel post %d -> %s (keys=%s)",
+                post.primary_msg_id,
+                res.status,
+                extra_keys,
+            )
+        else:
+            log.info("Channel post %d -> %s %s", post.primary_msg_id, res.status, res.atoll_url or "")
         return True
 
     async def _handle_edited_channel_post(self, msg: dict[str, Any]) -> bool:

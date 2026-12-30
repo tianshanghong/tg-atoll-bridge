@@ -624,3 +624,38 @@ async def test_startup_backfill_skips_4xx_and_raises_5xx(tmp_path: Path) -> None
             assert store2.get_state("initial_backfill_done") is None
 
 
+@respx.mock
+async def test_daemon_skipped_empty_logs_unexpected_message_keys(
+    tmp_path: Path, caplog: object
+) -> None:
+    import logging
+
+    import pytest
+
+    assert isinstance(caplog, pytest.LogCaptureFixture)
+    cfg = _cfg(tmp_path)
+    with Store(cfg.db_path) as store:
+        async with (
+            AtollClient(cfg.atoll_base_url, cfg.atoll_token) as atoll,
+            TelegramClient("123:abc") as tg,
+        ):
+            engine = SyncEngine(cfg, store, atoll, telegram=tg)
+            daemon = BridgeDaemon(cfg, store, atoll, tg, engine)
+            with caplog.at_level(logging.INFO, logger="tg_atoll_bridge.daemon"):
+                await daemon.process_update(
+                    {
+                        "update_id": 99,
+                        "channel_post": {
+                            "message_id": 464,
+                            "date": 1798668867,
+                            "chat": {"id": -100555, "username": "my_channel", "type": "channel"},
+                            "story": {"id": 1},
+                        },
+                    }
+                )
+    assert any(
+        "skipped_empty" in rec.getMessage() and "story" in rec.getMessage()
+        for rec in caplog.records
+    )
+
+

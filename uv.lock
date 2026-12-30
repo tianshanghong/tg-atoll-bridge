@@ -281,7 +281,7 @@ wheels = [
 
 [[package]]
 name = "tg-atoll-bridge"
-version = "0.1.2"
+version = "0.1.3"
 source = { editable = "." }
 dependencies = [
     { name = "beautifulsoup4" },
